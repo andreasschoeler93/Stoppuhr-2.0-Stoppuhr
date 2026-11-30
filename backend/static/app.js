@@ -469,12 +469,36 @@ function onlineSinceHtml(t) {
 function vitalsStatusHtml() {
   const list = vitalsData.tasters || [];
   const num = (v, dec, unit, rule) => (v === null || v === undefined) ? "–" : levelHtml(`${Number(v).toFixed(dec)} ${unit}`, limitLevel(v, rule));
+  const calibration = t => {
+    if (!t.mac) return "–";
+    const state = t.battery_calibration || {};
+    const cycles = Math.min(2, Number(state.cycles_completed) || 0);
+    const disabled = !t.online || t.battery_shutdown_mv === 0 || t.vbat == null;
+    const button = (action, label, cls, isDisabled = false) =>
+      `<button type="button" class="btn btn-sm ${cls} btn-battery-calibration" data-battery-calibration-action="${action}" data-mac="${escapeHtml(t.mac)}" data-letter="${escapeHtml(t.letter || "?")}"${isDisabled ? " disabled" : ""}>${label}</button>`;
+    if (state.active) {
+      const progress = state.near_cutoff
+        ? "Abschaltspannung erkannt; nach Neustart wird gespeichert"
+        : t.online ? "Referenzlauf läuft" : "Taster offline; Zyklus wird geprüft";
+      return `<div>${progress}</div>${button("cancel", "Abbrechen", "btn-outline-secondary")}`;
+    }
+
+    let message = `${cycles}/2 Referenzzyklen`;
+    if (state.last_result === "interrupted" || state.last_result === "incomplete") {
+      message += '<div class="small text-warning">Letzter Referenzlauf unvollständig</div>';
+    } else if (state.last_result === "cutoff_changed") {
+      message += '<div class="small text-warning">Abschaltspannung geändert; neu starten</div>';
+    }
+    const startLabel = cycles === 0 ? "Starten" : cycles < 2 ? "Weiteren Zyklus starten" : "Zyklus erneuern";
+    return `<div>${message}</div>${button("start", startLabel, "btn-outline-primary", disabled)}${
+      cycles ? ` ${button("reset", "Zurücksetzen", "btn-outline-secondary")}` : ""}`;
+  };
   const remaining = t => {
     if (!t.online) return "–";
     if (t.battery_shutdown_mv === 0) return "aus";
-    if (t.battery_remaining_min == null) return "noch nicht schätzbar";
+    if (t.battery_remaining_min == null) return "-";
     const minutes = Number(t.battery_remaining_min);
-    if (!Number.isFinite(minutes)) return "noch nicht schätzbar";
+    if (!Number.isFinite(minutes)) return "-";
     if (minutes <= 0) return "Abschaltspannung erreicht";
     if (minutes > 7 * 24 * 60) return "über 7 Tage";
     const rounded = Math.round(minutes);
@@ -484,7 +508,7 @@ function vitalsStatusHtml() {
     const mins = rounded % 60;
     const duration = days ? `${days} d ${hours} h`
       : hours ? `${hours} h ${mins} min` : `${mins} min`;
-    return `ca. ${duration}`;
+    return duration;
   };
   const rows = [
     ["Status", t => t.online ? '<span class="badge text-bg-success">online</span>' : '<span class="badge text-bg-secondary">offline</span>'],
@@ -492,6 +516,7 @@ function vitalsStatusHtml() {
     ["Akku", t => t.battery == null ? "–" : levelHtml(`${Number(t.battery).toFixed(0)} %`, limitLevel(t.battery_raw ?? t.battery, LIMITS.taster.battery))],
     ["Spannung", t => num(t.vbat, 2, "V", LIMITS.taster.vbat)],
     ["Restzeit bis Abschaltung", t => remaining(t)],
+    ["Akku-Referenz", t => calibration(t)],
     ["Temperatur", t => num(t.temp, 1, "°C", LIMITS.taster.temp)],
     ["Luftfeuchte", t => num(t.humidity, 0, "%", LIMITS.taster.humidity)],
     ["WLAN", t => num(t.rssi, 0, "dBm", LIMITS.taster.rssi)],
@@ -504,8 +529,30 @@ function vitalsStatusHtml() {
   const body = rows.map(([name, f]) => `<tr><th class="text-nowrap fw-normal">${name}</th>${
     list.map(t => `<td class="text-center text-nowrap${t.online || name === "Status" ? "" : " text-muted"}">${f(t)}</td>`).join("")}</tr>`).join("");
   return `<div class="table-responsive"><table class="table table-sm align-middle mb-0"><thead><tr><th></th>${head}</tr></thead><tbody>${body}</tbody></table></div>
-    <div class="small text-muted mt-1">Nur bei ausreichenden Messungen und klarem Abwärtstrend: grobe Schätzung aus dem Spannungsverlauf der letzten 90 Minuten, keine Garantie.</div>`;
+    <div class="small text-muted mt-1">Die Restzeit wird je Taster aus bis zu zwei manuell gestarteten Referenzzyklen gelernt. Akkuwechsel: Kalibrierung zurücksetzen. Die Anzeige bleibt eine grobe Orientierung.</div>`;
 }
+
+async function handleBatteryCalibration(button) {
+  const action = button.dataset.batteryCalibrationAction;
+  const letter = button.dataset.letter || "?";
+  const confirmations = {
+    start: `Taster ${letter} nur jetzt kalibrieren, wenn der Akku voll geladen ist und nach dem Laden kurz ruhen konnte. Der Referenzlauf endet an der eingestellten Abschaltspannung; danach den Taster laden und wieder einschalten.`,
+    cancel: `Laufende Akku-Kalibrierung für Taster ${letter} abbrechen?`,
+    reset: `Gelernte Akku-Referenz für Taster ${letter} löschen? Das ist nach einem Akkutausch erforderlich.`,
+  };
+  if (!window.confirm(confirmations[action])) return;
+  try {
+    await apiPost("/api/taster/battery-calibration", { mac: button.dataset.mac, action });
+    await refreshVitals();
+  } catch (e) {
+    alert("Akku-Kalibrierung fehlgeschlagen: " + e.message);
+  }
+}
+
+document.addEventListener("click", ev => {
+  const button = ev.target.closest(".btn-battery-calibration");
+  if (button) handleBatteryCalibration(button);
+});
 
 // Ladekoffer: Status der Ladeplatine (kommt per WLAN an den Pi, GET /api/charger)
 let chargerData = null;

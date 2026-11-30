@@ -1,4 +1,4 @@
-# Stoppuhr – Pi-Software (v0.45.4)
+# Stoppuhr – Pi-Software (v0.45.5)
 
 Webbasierte Wettkampf-Stoppuhr: ESP32-Taster messen die Zeit, der Raspberry Pi sammelt, wertet aus und
 liefert die Ergebnisse an JAuswertung. Die Taster-Firmware liegt im Repository `Taster`.
@@ -19,7 +19,8 @@ oder [Zwei-Pi-Betrieb (Koffer und Bad)](docs/INSTALLATION-ZWEI-PI.md); Hintergr�
 - Ab Pi v0.44.7 erscheinen bei Bahnen, Starter und Zieleinlauf nur Vitalwerte mit gelbem oder rotem Grenzwert; Offline bleibt sichtbar. Die Tasterzuordnung zeigt den WLAN-Namen neben der MAC-Adresse und weiterhin die übrigen Vitaldaten.
 - Ab Pi v0.44.6 und Taster v0.22.2 lassen sich unter **Einstellungen → Experteneinstellungen → Lauf- und Tasterverhalten** die Spannungsgrenzen für 0 % und 100 % für alle Taster festlegen (Standard 3,30 und 4,00 V). Die vorhandene Kennlinie wird auf den Bereich angepasst. 100 % sind keine Aussage über vollständige Ladung; die Prozentwarnung verwendet weiterhin die Rohkennlinie, die automatische Abschaltung eine separate Spannungsschwelle. Offline-Taster übernehmen Änderungen nach Verbindung; nach Neustart gelten bis zur Verbindung Standardwerte. Zuerst beide Pis und dann die Taster aktualisieren.
 - Ab Pi v0.45.3 lässt sich die automatische Taster-Abschaltung an eine kritische Spannung koppeln (Standard 3,30 V, mindestens 15 s bestätigt; 0 = aus), unabhängig von Prozentwarnung und Anzeige-Kennlinie. Erfordert Taster-Firmware v0.24.2.
-- Ab Pi v0.45.4 zeigt **Vitaldaten → Zustand der Taster und Pis** bei online Tastern eine grobe Restzeit bis zur eingestellten Abschaltspannung, sofern der Spannungsverlauf der letzten 90 Minuten eine klare Entladung erkennen lässt. Die Schätzung ist keine Garantie und wird nicht für die Abschaltung verwendet.
+- Ab Pi v0.45.4 zeigt **Vitaldaten → Zustand der Taster und Pis** erstmals eine grobe Restzeit bis zur eingestellten Abschaltspannung; ab v0.45.5 wird sie je Taster aus Referenzzyklen gelernt.
+- Ab Pi v0.45.5 wird die Restzeit je Taster aus bis zu zwei Referenzzyklen gelernt. Kalibrierung nach vollständigem Laden in **Vitaldaten → Zustand der Taster und Pis** starten; sie endet an der eingestellten Abschaltspannung und wird nach dem Wiederverbinden gespeichert. Nach einem Akkutausch die alte Kalibrierung zurücksetzen. Bis ein Referenzzyklus abgeschlossen ist, erscheint „-“.
 - Anmeldung für die Oberfläche, WLAN-Daten und Updates (Pi und Taster) aus der Oberfläche
 - Einzelne Taster ausschalten (ab v0.38.0): Einstellungen → „Taster einzeln schlafen schicken“. Buchstabe wählen und im Bestätigungs-Popup erneut eingeben (`POST /api/taster/sleep`). Nur online-Taster; Taster mit Aufgabe werden während eines Laufs abgelehnt.
 - Tab „Vitaldaten“ (ab v0.9.0): je ein Diagramm für Akku, Akkuspannung, Temperatur, Luftfeuchte und WLAN-Stärke mit allen Tastern in eigenen Farben (Zeitfenster bis 48 Stunden). Senkrechte gestrichelte Linien „L<Nr>“ markieren jeden Laufstart.

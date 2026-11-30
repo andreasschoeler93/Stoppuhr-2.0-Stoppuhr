@@ -1,6 +1,6 @@
 # ----------------------------------------
 # Stoppuhr Webserver
-# Version: v0.45.4
+# Version: v0.45.5
 # Status: stable-beta
 # ----------------------------------------
 
@@ -26,6 +26,7 @@ from typing import Any, Final, Iterator, NotRequired, Optional, TypedDict
 
 import archive
 import auth
+import battery_calibration
 import charger_firmware
 import device_logs
 import finish as finish_module
@@ -59,7 +60,7 @@ from werkzeug.exceptions import HTTPException
 from xml_writer import create_xml_heats
 
 
-APP_VERSION: Final[str] = "0.45.4"
+APP_VERSION: Final[str] = "0.45.5"
 DEFAULT_PORT: Final[int] = 1999  # Since JAuswertung expected this port
 EXIT_ERROR: Final[int] = 1
 STATE_KEY: Final[str] = "STATE"
@@ -216,6 +217,7 @@ class State(TypedDict):
     prestart_presses: NotRequired[dict[str, dict[str, int]]]  # Maps attempt key to lane to press timestamp
     deferred_presses: NotRequired[list[dict[str, Any]]]  # Presses waiting for their run to start
     sleep_until: NotRequired[dict[str, int]]  # Maps taster MAC to sleep end timestamp
+    battery_calibrations: NotRequired[dict[str, dict[str, Any]]]
 
 
 def _default_state() -> State:
@@ -250,6 +252,7 @@ def _default_state() -> State:
         "results": {},
         "assignments": {"mapping": {}, "pending": {}, "last_update_ts": None},
         "vitals": {},  # Maps the mac address to the vitals
+        "battery_calibrations": {},
         "startcards_per_run": defaultdict(list),
         "triggers_per_run": {},
         "current_run": 1,
@@ -516,6 +519,7 @@ _OPEN_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset({
     ("GET", "/api/charger/firmware"),
     ("POST", "/api/triggers"),
     ("GET", "/api/display"),
+    ("POST", "/api/display/acknowledge"),
     ("POST", "/api/abort-run"),
     ("POST", "/api/abort-press"),
     ("GET", "/api/firmware/download"),
@@ -1477,6 +1481,15 @@ def api_post_vitals():
         new_vital["battery_raw"] = raw_battery
     # Beginn der aktuellen Online-Phase: bleibt, solange die Meldungen nicht laenger als der Timeout ausbleiben
     prev = st["vitals"].get(mac) or {}
+    calibration = (st.get("battery_calibrations") or {}).get(str(mac))
+    if isinstance(calibration, dict):
+        battery_calibration.record_vital(
+            calibration,
+            prev,
+            new_vital,
+            _int_setting(st, "battery_shutdown_mv", 3300),
+            TASTER_ONLINE_TIMEOUT_MS,
+        )
     prev_ts = prev.get("ts")
     continuing = prev_ts and new_vital["ts"] - int(prev_ts) <= TASTER_ONLINE_TIMEOUT_MS
     new_vital["online_since"] = (prev.get("online_since") or prev_ts) if continuing else new_vital["ts"]
@@ -2185,19 +2198,73 @@ def _longterm_vitals_loop(stop: threading.Event) -> None:
 @app.get("/api/taster")
 def api_get_taster():
     st = load_state()
-    now = now_ms()
     shutdown_mv = _int_setting(st, "battery_shutdown_mv", 3300)
     tasters = [_taster_with_vitals(t, st.get("vitals", {})) for t in st["tasters"]]
     for taster in tasters:
         taster["battery_shutdown_mv"] = shutdown_mv
         mac = taster.get("mac")
+        calibration = (st.get("battery_calibrations") or {}).get(str(mac), {})
+        taster["battery_calibration"] = battery_calibration.status(calibration, shutdown_mv)
         taster["battery_remaining_min"] = (
-            vitals_history.estimate_battery_remaining_minutes(
-                redis_store, str(mac), shutdown_mv, now
+            battery_calibration.estimate_remaining_minutes(
+                calibration, taster.get("vbat"), shutdown_mv
             )
-            if mac and taster["online"] and shutdown_mv > 0 else None
+            if mac and taster["online"] and shutdown_mv > 0 and taster.get("vbat") is not None
+            else None
         )
     return jsonify({"tasters": tasters})
+
+
+@app.post("/api/taster/battery-calibration")
+def api_taster_battery_calibration() -> ResponseReturnValue:
+    payload = request.get_json(force=True, silent=True) or {}
+    mac = str(payload.get("mac") or "").strip()
+    action = str(payload.get("action") or "").strip().lower()
+    if not mac:
+        return jsonify({"ok": False, "error": "Taster-MAC fehlt."}), 400
+    if action not in {"start", "cancel", "reset"}:
+        return jsonify({"ok": False, "error": "Ungültige Kalibrierungsaktion."}), 400
+
+    st = load_state()
+    if not any(t.get("mac") == mac for t in st.get("tasters", [])):
+        return jsonify({"ok": False, "error": "Taster ist nicht angemeldet."}), 404
+
+    calibrations = st.setdefault("battery_calibrations", {})
+    if action == "reset":
+        calibrations.pop(mac, None)
+        save_state(st)
+        return jsonify({"ok": True, "reset": True})
+
+    profile = calibrations.setdefault(mac, {"cycles": []})
+    if action == "cancel":
+        if not profile.get("active"):
+            return jsonify({"ok": False, "error": "Für diesen Taster läuft keine Kalibrierung."}), 409
+        battery_calibration.cancel(profile)
+        save_state(st)
+        shutdown_mv = _int_setting(st, "battery_shutdown_mv", 3300)
+        return jsonify({
+            "ok": True,
+            "battery_calibration": battery_calibration.status(profile, shutdown_mv),
+        })
+
+    if profile.get("active"):
+        return jsonify({"ok": False, "error": "Für diesen Taster läuft bereits eine Kalibrierung."}), 409
+    vital = (st.get("vitals") or {}).get(mac) or {}
+    now = now_ms()
+    if not vital.get("ts") or now - int(vital["ts"]) > TASTER_ONLINE_TIMEOUT_MS:
+        return jsonify({"ok": False, "error": "Taster ist offline."}), 409
+    shutdown_mv = _int_setting(st, "battery_shutdown_mv", 3300)
+    if not 3000 <= shutdown_mv <= 4200:
+        return jsonify({"ok": False, "error": "Für die Kalibrierung muss die Akku-Abschaltung aktiviert sein."}), 409
+    voltage = battery_calibration.finite_number(vital.get("vbat"))
+    if voltage is None or not 2.5 <= voltage <= 4.5:
+        return jsonify({"ok": False, "error": "Keine gültige Akkuspannung verfügbar."}), 409
+    battery_calibration.start(profile, now, voltage, shutdown_mv)
+    save_state(st)
+    return jsonify({
+        "ok": True,
+        "battery_calibration": battery_calibration.status(profile, shutdown_mv),
+    })
 
 
 @app.post("/api/taster/sleep")

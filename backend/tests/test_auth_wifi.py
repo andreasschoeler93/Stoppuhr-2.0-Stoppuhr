@@ -56,6 +56,16 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/version").status_code, 200)
         self.assertEqual(self.client.get("/api/display?mac=AA").status_code, 200)
 
+    def test_assigned_info_taster_can_acknowledge_without_web_login(self):
+        self.state["assignments"]["mapping"][stopwatch.INFO_KEY] = "AA"
+
+        response = self.client.post("/api/display/acknowledge", json={"mac": "AA"})
+        forbidden = self.client.post("/api/display/acknowledge", json={"mac": "BB"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.get_json()["ok"])
+        self.assertEqual(forbidden.status_code, 403)
+
     def test_setup_once_then_login(self):
         self.assertTrue(self._setup().json["ok"])
         self.assertEqual(self.client.get("/api/settings").status_code, 200)

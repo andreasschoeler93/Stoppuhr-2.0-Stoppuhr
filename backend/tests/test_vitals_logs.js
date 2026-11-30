@@ -59,18 +59,35 @@ test("battery warning uses raw reading while displaying smoothed percent", () =>
 test("vitals status shows estimated time to shutdown when a trend is available", () => {
   const { context } = loadApp();
   vm.runInContext(`vitalsData = { tasters: [
-    { letter: "A", online: true, battery_shutdown_mv: 3300, battery_remaining_min: 125 },
-    { letter: "B", online: true, battery_shutdown_mv: 0, battery_remaining_min: null },
-    { letter: "C", online: false, battery_shutdown_mv: 3300, battery_remaining_min: 60 }
+    { letter: "A", mac: "AA", online: true, battery_shutdown_mv: 3300, battery_remaining_min: 125,
+      battery_calibration: { cycles_completed: 1 } },
+    { letter: "B", mac: "BB", online: true, battery_shutdown_mv: 0, battery_remaining_min: null },
+    { letter: "C", mac: "CC", online: false, battery_shutdown_mv: 3300, battery_remaining_min: 60 },
+    { letter: "D", mac: "DD", online: true, battery_shutdown_mv: 3300, battery_remaining_min: null }
   ] }`, context);
   const html = vm.runInContext("vitalsStatusHtml()", context);
-  const row = html.split("<tr>").slice(1)
-    .map(item => item.split("</tr>")[0]).find(item => item.includes("Restzeit bis Abschaltung"));
+  const rows = html.split("<tr>").slice(1).map(item => item.split("</tr>")[0]);
+  const row = rows.find(item => item.includes("Restzeit bis Abschaltung"));
+  const calibrationRow = rows.find(item => item.includes("Akku-Referenz"));
   assert.ok(row);
-  assert.ok(row.includes("ca. 2 h 5 min"));
+  assert.ok(calibrationRow);
+  assert.ok(row.includes("2 h 5 min"));
+  assert.ok(calibrationRow.includes("1/2 Referenzzyklen"));
   assert.ok(row.includes(">aus</td>"));
+  assert.ok(row.includes(">-</td>"));
   assert.ok(row.includes(">–</td>"));
-  assert.match(html, /grobe Schätzung aus dem Spannungsverlauf/);
+  assert.match(html, /aus bis zu zwei manuell gestarteten Referenzzyklen/);
+});
+
+test("vitals status explains when a reference cycle is waiting for restart", () => {
+  const { context } = loadApp();
+  vm.runInContext(`vitalsData = { tasters: [{
+    letter: "A", mac: "AA", online: false, battery_shutdown_mv: 3300,
+    battery_calibration: { cycles_completed: 1, active: true, near_cutoff: true }
+  }] }`, context);
+  const html = vm.runInContext("vitalsStatusHtml()", context);
+  assert.match(html, /Abschaltspannung erkannt; nach Neustart wird gespeichert/);
+  assert.match(html, /data-battery-calibration-action="cancel"/);
 });
 
 test("lane vitals show only individually flagged values and the actual battery warning value", () => {

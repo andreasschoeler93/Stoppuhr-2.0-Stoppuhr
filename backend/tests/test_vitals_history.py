@@ -37,46 +37,6 @@ class VitalsHistoryTest(unittest.TestCase):
         self.assertEqual(pts, [[2000, None, None, None, None, None]])
         self.assertEqual(vitals_history.history(r, "BB"), [])
 
-    def test_battery_remaining_estimate_uses_recent_voltage_drop(self):
-        r = FakeRedis()
-        now = 5_000_000
-        interval = 5 * 60 * 1000
-        for i in range(18):
-            ts = now - (17 - i) * interval
-            vitals_history.add(
-                r, "AA", ts,
-                {"battery": 80, "vbat": 4.1 - i * 0.005},
-            )
-
-        estimate = vitals_history.estimate_battery_remaining_minutes(r, "AA", 3300, now)
-        self.assertAlmostEqual(estimate, 715, delta=5)
-
-    def test_battery_remaining_estimate_is_absent_without_discharge_trend(self):
-        r = FakeRedis()
-        now = 5_000_000
-        interval = 5 * 60 * 1000
-        for i in range(18):
-            ts = now - (17 - i) * interval
-            vitals_history.add(r, "AA", ts, {"battery": 80, "vbat": 4.0})
-
-        self.assertIsNone(vitals_history.estimate_battery_remaining_minutes(r, "AA", 3300, now))
-        self.assertIsNone(vitals_history.estimate_battery_remaining_minutes(r, "AA", 0, now))
-
-        short = FakeRedis()
-        for i in range(5):
-            ts = now - (4 - i) * interval
-            vitals_history.add(short, "AA", ts, {"battery": 80, "vbat": 4.1 - i * 0.02})
-        self.assertIsNone(
-            vitals_history.estimate_battery_remaining_minutes(short, "AA", 3300, now)
-        )
-
-    def test_battery_remaining_estimate_reports_reached_cutoff(self):
-        r = FakeRedis()
-        now = 5_000_000
-        vitals_history.add(r, "AA", now, {"battery": 5, "vbat": 3.29})
-
-        self.assertEqual(vitals_history.estimate_battery_remaining_minutes(r, "AA", 3300, now), 0)
-
     def test_clock_offset_history_stores_measured_and_applied_values(self):
         r = FakeRedis()
         vitals_history.add_clock_offset(r, "AA", 1000, 440, 440)

@@ -1,17 +1,8 @@
 import copy
-import json
 import unittest
 from unittest.mock import patch
 
 import app as stopwatch
-
-
-class FakeVitalsRedis:
-    def __init__(self):
-        self.lists = {}
-
-    def lrange(self, key, _start, _end):
-        return list(self.lists.get(key, []))
 
 
 class BatterySettingsTests(unittest.TestCase):
@@ -85,23 +76,87 @@ class BatterySettingsTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(self.state, old)
 
-    def test_taster_status_includes_estimated_time_to_shutdown(self):
+    def test_taster_status_includes_learned_time_to_shutdown(self):
         now = 5_000_000
+        completed_at = now - 60_000
         self.state["tasters"] = [{"mac": "AA", "letter": "A"}]
         self.state["vitals"] = {
             "AA": {"ts": now, "battery": 80, "vbat": 4.015},
         }
-        redis = FakeVitalsRedis()
-        interval = 5 * 60 * 1000
-        redis.lists[stopwatch.vitals_history.KEY_PREFIX + "AA"] = [
-            json.dumps([now - (17 - i) * interval, 80, 4.1 - i * 0.005, None, None, None])
-            for i in range(18)
-        ]
+        self.state["battery_calibrations"] = {"AA": {"cycles": [{
+            "started_at": completed_at - 120 * 60_000,
+            "completed_at": completed_at,
+            "shutdown_mv": 3300,
+            "samples": [
+                [completed_at - 120 * 60_000, 4.2],
+                [completed_at - 100 * 60_000, 4.1],
+                [completed_at - 80 * 60_000, 4.0],
+                [completed_at - 60 * 60_000, 3.9],
+                [completed_at - 40 * 60_000, 3.7],
+                [completed_at - 20 * 60_000, 3.5],
+                [completed_at, 3.3],
+            ],
+        }]}}
 
-        with patch.object(stopwatch, "redis_store", redis), patch.object(
-            stopwatch, "now_ms", return_value=now
-        ):
+        with patch.object(stopwatch, "now_ms", return_value=now):
             taster = self.client.get("/api/taster").json["tasters"][0]
 
         self.assertEqual(taster["battery_shutdown_mv"], 3300)
-        self.assertAlmostEqual(taster["battery_remaining_min"], 715, delta=5)
+        self.assertEqual(taster["battery_calibration"]["cycles_completed"], 1)
+        self.assertGreater(taster["battery_remaining_min"], 70)
+        self.assertLess(taster["battery_remaining_min"], 90)
+
+    def test_battery_calibration_can_start_cancel_and_reset_for_a_taster(self):
+        now = 5_000_000
+        self.state["tasters"] = [{"mac": "AA", "letter": "A"}]
+        self.state["vitals"] = {"AA": {"ts": now, "vbat": 4.2}}
+
+        with patch.object(stopwatch, "now_ms", return_value=now):
+            started = self.client.post(
+                "/api/taster/battery-calibration", json={"mac": "AA", "action": "start"}
+            )
+            duplicate = self.client.post(
+                "/api/taster/battery-calibration", json={"mac": "AA", "action": "start"}
+            )
+            cancelled = self.client.post(
+                "/api/taster/battery-calibration", json={"mac": "AA", "action": "cancel"}
+            )
+            reset = self.client.post(
+                "/api/taster/battery-calibration", json={"mac": "AA", "action": "reset"}
+            )
+
+        self.assertEqual(started.status_code, 200)
+        self.assertEqual(started.json["battery_calibration"]["active"], True)
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(cancelled.status_code, 200)
+        self.assertEqual(cancelled.json["battery_calibration"]["active"], False)
+        self.assertEqual(reset.status_code, 200)
+        self.assertNotIn("AA", self.state["battery_calibrations"])
+
+    def test_vital_after_cutoff_reboot_completes_reference_cycle(self):
+        started_at = 5_000_000
+        cutoff_at = started_at + 30 * 60_000
+        self.state["vitals"] = {
+            "AA": {"ts": cutoff_at, "vbat": 3.3, "uptime_s": 1800},
+        }
+        self.state["battery_calibrations"] = {"AA": {"cycles": [], "active": {
+            "started_at": started_at,
+            "shutdown_mv": 3300,
+            "samples": [
+                [started_at + i * 5 * 60_000, 4.2 - i * 0.15]
+                for i in range(7)
+            ],
+            "near_cutoff_ts": cutoff_at,
+        }}}
+
+        with patch.object(stopwatch, "now_ms", return_value=cutoff_at + 60_000), patch.object(
+            stopwatch.vitals_history, "add"
+        ):
+            response = self.client.post("/api/vitals", json={
+                "mac": "AA", "battery": 100, "vbat": 4.1, "uptime_s": 1,
+            })
+
+        self.assertEqual(response.status_code, 200)
+        profile = self.state["battery_calibrations"]["AA"]
+        self.assertEqual(len(profile["cycles"]), 1)
+        self.assertNotIn("active", profile)
