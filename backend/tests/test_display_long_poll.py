@@ -51,18 +51,22 @@ class DisplayLongPollTests(unittest.TestCase):
         update.join(1)
         self.assertFalse(update.is_alive())
 
-    def test_non_starter_does_not_wait(self):
+    def test_lane_waits_for_changes_and_returns_new_sequence(self):
         since = stopwatch._state_change_token()
+        update = threading.Timer(0.01, stopwatch._notify_state_change)
+        update.start()
+        self.addCleanup(update.join)
 
-        with patch.object(stopwatch, "_wait_for_state_change") as wait:
-            response = self.client.get(
-                "/api/display",
-                query_string={"mac": "LANE", "since": since, "wait_ms": 1500},
-            )
+        response = self.client.get(
+            "/api/display",
+            query_string={"mac": "LANE", "since": since, "wait_ms": 1500},
+        )
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json["role"], "lane")
-        wait.assert_not_called()
+        self.assertNotEqual(response.json["state_seq"], since)
+        update.join(1)
+        self.assertFalse(update.is_alive())
 
     def test_stale_sequence_returns_immediately(self):
         since = "old-process-1"

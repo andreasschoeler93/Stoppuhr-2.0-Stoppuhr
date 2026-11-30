@@ -37,8 +37,10 @@ if [ "$my_role" = "slave" ] && [ "$peer_role" = "slave" ]; then
 fi
 
 if [ "$my_role" = "slave" ] && [ -n "$peer_role" ]; then
-  link=$(info | awk -F: '/^master_link_status:/{print $2}')
-  [ "$link" = "up" ] && exit 0
+  local_info=$(info)
+  link=$(printf '%s\n' "$local_info" | awk -F: '/^master_link_status:/{print $2}')
+  sync=$(printf '%s\n' "$local_info" | awk -F: '/^master_sync_in_progress:/{print $2}')
+  [ "$link" = "up" ] && [ "$sync" = "0" ] && exit 0
   exit 1
 fi
 # Master ohne Partner-Konflikt, oder Partner ausgefallen: die eigene Kopie ist die beste vorhandene

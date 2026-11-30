@@ -1,6 +1,6 @@
 # ----------------------------------------
 # Stoppuhr Webserver
-# Version: v0.45.6
+# Version: v0.45.7
 # Status: stable-beta
 # ----------------------------------------
 
@@ -60,7 +60,7 @@ from werkzeug.exceptions import HTTPException
 from xml_writer import create_xml_heats
 
 
-APP_VERSION: Final[str] = "0.45.6"
+APP_VERSION: Final[str] = "0.45.7"
 DEFAULT_PORT: Final[int] = 1999  # Since JAuswertung expected this port
 EXIT_ERROR: Final[int] = 1
 STATE_KEY: Final[str] = "STATE"
@@ -4146,7 +4146,7 @@ def api_get_display():
     elapsed_ms: Laufzeit seit dem Start (nur state running), time_ms: gestoppte Zeit.
     last_*: letzter abgeschlossener Lauf (bei Bahn: letzte Zeit dieser Bahn).
     lanes (Starter, Zieleinlauf, Info): Bahnen als "bahn,zustand,ms;..." (w/r/s/i).
-    wait_ms/since: optionale begrenzte Warteabfrage fuer den Starter; state_seq ist die Aenderungskennung.
+    wait_ms/since: optionale begrenzte Warteabfrage; state_seq ist die Aenderungskennung.
     """
     mac = request.args.get("mac", "").strip()
     try:
@@ -4163,7 +4163,7 @@ def api_get_display():
     st = load_state()
     _maybe_advance_run(st)
     lane = _lane_for_mac(st, mac) if mac else None
-    if lane == STARTER_KEY and wait_ms and since == state_seq:
+    if mac and wait_ms and since == state_seq:
         _wait_for_state_change(since, wait_ms)
         state_seq = _state_change_token()
         st = load_state()

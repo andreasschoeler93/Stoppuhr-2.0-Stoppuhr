@@ -1,4 +1,4 @@
-# Stoppuhr – Pi-Software (v0.45.6)
+# Stoppuhr – Pi-Software (v0.45.7)
 
 Webbasierte Wettkampf-Stoppuhr: ESP32-Taster messen die Zeit, der Raspberry Pi sammelt, wertet aus und
 liefert die Ergebnisse an JAuswertung. Die Taster-Firmware liegt im Repository `Taster`.
@@ -14,6 +14,7 @@ oder [Zwei-Pi-Betrieb (Koffer und Bad)](docs/INSTALLATION-ZWEI-PI.md); Hintergr�
 - Startkarten-Import (manuell), dynamische Bahnanzahl, Drag & Drop der Taster auf Bahnen und Starter
 - Start, Stopp, automatisch nächster Lauf, Abbruch und Wiederholung eines Laufs; Wettkampf beenden wahlweise mit oder ohne Taster-Abschaltung
 - Der Zeitabgleich der zugeordneten Taster wird vor dem Start auf der Stoppuhr-Seite angezeigt. Grün bedeutet, dass jeder Taster seit seiner letzten WLAN-Verbindung eine SNTP-Synchronisierung gemeldet hat, die höchstens 60 Sekunden zurückliegt (Taster-Firmware ab v0.19.5). Das ist eine Bereitschaftsprüfung, keine Garantie für 5-ms-Genauigkeit; WLAN-SNTP kann diese Genauigkeit nicht pauschal garantieren.
+- Ab Pi v0.45.7 und Taster-Firmware v0.24.6 übernehmen alle Tasteranzeigen Laufstatusänderungen per HTTP-Long-Poll, statt bei Bahnen und Zieleinlauf bis zu zwei Sekunden auf die nächste Abfrage zu warten.
 - Tastendrücke verwenden direkt den beim Druck erfassten SNTP-Zeitstempel des Tasters. Die frühere Einweg-Diagnose „Taster-Zeitstempel minus Pi-Empfangszeit“ wird nicht mehr in den Vitaldaten angezeigt.
 - Taster tauschen über „Bereitschaft“, Vitaldaten mit darunterliegendem Systemstatus, Zwei-Pi-Betrieb mit Ausfallübernahme
 - Ab Pi v0.45.6 zeigt das OLED des Waveshare PoE HAT (B) auf dem Bad-Pi den Online-Status beider Pis sowie, ob der jeweilige Stoppuhr-Dienst läuft. Die Anzeige aktualisiert sich alle 5 s und startet mit dem Knoten-Dienst; I²C muss auf dem Pi aktiviert sein.
@@ -240,7 +241,7 @@ cd ~/apps/stoppuhr && git fetch origin --tags && git switch main && git pull --f
 
 ## Projektstatus
 
-Die aktuelle Softwareversion ist `v0.45.3`; die API kennzeichnet den Stand weiterhin als `stable-beta`.
+Die aktuelle Softwareversion ist `v0.45.7`; die API kennzeichnet den Stand weiterhin als `stable-beta`.
 Eine Versionsnummer, automatisierte Tests oder der Zwei-Pi-Failover sind keine Freigabe für einen Wettkampf.
 Vor einem realen Einsatz die [Prüfung vor dem Wettkampf](#prüfung-vor-dem-wettkampf) durchführen und die bekannten
 [Ausfallgrenzen](deploy/zwei-pi/README.md#bekannte-grenzen) berücksichtigen.

@@ -38,7 +38,7 @@ Das Taster-Netz ist abgeschottet: `eth0` hängt per DHCP am Router und gehört *
 - Die Taster funken nur auf 2,4 GHz. Die Zugangspunkte sind deshalb fest auf 2,4 GHz eingestellt: Koffer-Pi Kanal 1, Bad-Pi Kanal 11. Die Kanäle 1, 6 und 11 sind nicht überlappend; vor Ort kann ein WLAN-Scan zeigen, ob ein anderer dieser Kanäle weniger belegt ist.
 - Die VIP soll auf dem arbeitenden Pi liegen (keepalived). Taster wiederholen nicht bestätigte Anfragen und puffern sie begrenzt im RAM; das garantiert bei einem Wechsel keine Verlustfreiheit.
 - Der Koffer-Pi arbeitet normalerweise. Der Bad-Pi ist nur Zugangspunkt und hält über Redis-Replikation eine laufende Kopie.
-- Fällt der Koffer-Pi aus oder startet neu, übernimmt der Bad-Pi automatisch (Stoppuhr-Dienst startet dort, Kopie wird zum Hauptbestand). Kommt der Koffer-Pi zurück, prüft die Umschaltlogik die Redis-Verbindung und verzögert die Übernahme. Ein Replikationslink allein garantiert nicht, dass alle zuvor bestätigten Daten auf beiden Pis vorhanden sind.
+- Fällt der Koffer-Pi aus oder startet neu, übernimmt der Bad-Pi automatisch (Stoppuhr-Dienst startet dort, Kopie wird zum Hauptbestand). Kommt der Koffer-Pi zurück, wartet die Umschaltlogik neben dem Replikationslink auch auf das Ende eines vollständigen Redis-Datenabgleichs, bevor sie die Übernahme zulässt. Ein Replikationslink allein garantiert nicht, dass alle zuvor bestätigten Daten auf beiden Pis vorhanden sind.
 - Zeit: Beide Pis sind NTP-Server, der Bad-Pi gleicht sich am Koffer-Pi ab. Die Taster holen die Zeit von der VIP.
 
 ## Taster
