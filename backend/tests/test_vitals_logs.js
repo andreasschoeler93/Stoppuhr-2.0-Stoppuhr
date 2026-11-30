@@ -56,6 +56,23 @@ test("battery warning uses raw reading while displaying smoothed percent", () =>
   assert.match(vm.runInContext("sensorAlerts(vitalsData.tasters, [])[0].text", context), /10 %/);
 });
 
+test("vitals status shows estimated time to shutdown when a trend is available", () => {
+  const { context } = loadApp();
+  vm.runInContext(`vitalsData = { tasters: [
+    { letter: "A", online: true, battery_shutdown_mv: 3300, battery_remaining_min: 125 },
+    { letter: "B", online: true, battery_shutdown_mv: 0, battery_remaining_min: null },
+    { letter: "C", online: false, battery_shutdown_mv: 3300, battery_remaining_min: 60 }
+  ] }`, context);
+  const html = vm.runInContext("vitalsStatusHtml()", context);
+  const row = html.split("<tr>").slice(1)
+    .map(item => item.split("</tr>")[0]).find(item => item.includes("Restzeit bis Abschaltung"));
+  assert.ok(row);
+  assert.ok(row.includes("ca. 2 h 5 min"));
+  assert.ok(row.includes(">aus</td>"));
+  assert.ok(row.includes(">–</td>"));
+  assert.match(html, /grobe Schätzung aus dem Spannungsverlauf/);
+});
+
 test("lane vitals show only individually flagged values and the actual battery warning value", () => {
   const { context } = loadApp();
   vm.runInContext(`var sample = {

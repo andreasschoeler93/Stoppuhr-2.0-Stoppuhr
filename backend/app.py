@@ -1,6 +1,6 @@
 # ----------------------------------------
 # Stoppuhr Webserver
-# Version: v0.45.3
+# Version: v0.45.4
 # Status: stable-beta
 # ----------------------------------------
 
@@ -59,7 +59,7 @@ from werkzeug.exceptions import HTTPException
 from xml_writer import create_xml_heats
 
 
-APP_VERSION: Final[str] = "0.45.3"
+APP_VERSION: Final[str] = "0.45.4"
 DEFAULT_PORT: Final[int] = 1999  # Since JAuswertung expected this port
 EXIT_ERROR: Final[int] = 1
 STATE_KEY: Final[str] = "STATE"
@@ -2185,7 +2185,19 @@ def _longterm_vitals_loop(stop: threading.Event) -> None:
 @app.get("/api/taster")
 def api_get_taster():
     st = load_state()
-    return jsonify({"tasters": [_taster_with_vitals(t, st.get("vitals", {})) for t in st["tasters"]]})
+    now = now_ms()
+    shutdown_mv = _int_setting(st, "battery_shutdown_mv", 3300)
+    tasters = [_taster_with_vitals(t, st.get("vitals", {})) for t in st["tasters"]]
+    for taster in tasters:
+        taster["battery_shutdown_mv"] = shutdown_mv
+        mac = taster.get("mac")
+        taster["battery_remaining_min"] = (
+            vitals_history.estimate_battery_remaining_minutes(
+                redis_store, str(mac), shutdown_mv, now
+            )
+            if mac and taster["online"] and shutdown_mv > 0 else None
+        )
+    return jsonify({"tasters": tasters})
 
 
 @app.post("/api/taster/sleep")

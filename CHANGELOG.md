@@ -5,6 +5,7 @@ Jede Version ist als Git-Tag `vX.Y.Z` markiert und kann in der Weboberfläche un
 
 | Version | Datum | Änderung |
 |---|---|---|
+| v0.45.4 | 2026-11-30 | Vitaldaten: geschätzte Restzeit bis zur eingestellten Taster-Abschaltspannung anzeigen, wenn der Spannungsverlauf eine ausreichend klare Entladung erkennen lässt. |
 | v0.45.3 | 2026-11-30 | Taster schalten bei konfigurierbarer kritischer Akkuspannung statt nach Ablauf einer Zeit unterhalb der Prozent-Warnschwelle ab. Standard 3,30 V, Bestätigung mindestens 15 s; 0 deaktiviert die Abschaltung. Taster-Firmware v0.24.2 erforderlich. |
 | v0.45.2 | 2026-11-30 | Info-Taster: rote und gelbe Meldungen als quittierungspflichtige Popups, farbige Bahnzustände und Vitaldaten beider Pis. Taster-Firmware v0.24.1 erforderlich. |
 | v0.45.1 | 2026-11-30 | Info-Taster bleiben auch nach ihrer Zuordnung für Taster-Firmware-Updates über OTA erreichbar. |

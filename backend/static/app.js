@@ -469,11 +469,29 @@ function onlineSinceHtml(t) {
 function vitalsStatusHtml() {
   const list = vitalsData.tasters || [];
   const num = (v, dec, unit, rule) => (v === null || v === undefined) ? "–" : levelHtml(`${Number(v).toFixed(dec)} ${unit}`, limitLevel(v, rule));
+  const remaining = t => {
+    if (!t.online) return "–";
+    if (t.battery_shutdown_mv === 0) return "aus";
+    if (t.battery_remaining_min == null) return "noch nicht schätzbar";
+    const minutes = Number(t.battery_remaining_min);
+    if (!Number.isFinite(minutes)) return "noch nicht schätzbar";
+    if (minutes <= 0) return "Abschaltspannung erreicht";
+    if (minutes > 7 * 24 * 60) return "über 7 Tage";
+    const rounded = Math.round(minutes);
+    if (rounded === 0) return "unter 1 min";
+    const days = Math.floor(rounded / 1440);
+    const hours = Math.floor(rounded % 1440 / 60);
+    const mins = rounded % 60;
+    const duration = days ? `${days} d ${hours} h`
+      : hours ? `${hours} h ${mins} min` : `${mins} min`;
+    return `ca. ${duration}`;
+  };
   const rows = [
     ["Status", t => t.online ? '<span class="badge text-bg-success">online</span>' : '<span class="badge text-bg-secondary">offline</span>'],
     ["Online seit", t => onlineSinceHtml(t)],
     ["Akku", t => t.battery == null ? "–" : levelHtml(`${Number(t.battery).toFixed(0)} %`, limitLevel(t.battery_raw ?? t.battery, LIMITS.taster.battery))],
     ["Spannung", t => num(t.vbat, 2, "V", LIMITS.taster.vbat)],
+    ["Restzeit bis Abschaltung", t => remaining(t)],
     ["Temperatur", t => num(t.temp, 1, "°C", LIMITS.taster.temp)],
     ["Luftfeuchte", t => num(t.humidity, 0, "%", LIMITS.taster.humidity)],
     ["WLAN", t => num(t.rssi, 0, "dBm", LIMITS.taster.rssi)],
@@ -485,7 +503,8 @@ function vitalsStatusHtml() {
   const head = list.map((t, i) => `<th class="text-center" style="color:${TASTER_COLORS[i % TASTER_COLORS.length]}">${escapeHtml(t.letter || "?")}</th>`).join("");
   const body = rows.map(([name, f]) => `<tr><th class="text-nowrap fw-normal">${name}</th>${
     list.map(t => `<td class="text-center text-nowrap${t.online || name === "Status" ? "" : " text-muted"}">${f(t)}</td>`).join("")}</tr>`).join("");
-  return `<div class="table-responsive"><table class="table table-sm align-middle mb-0"><thead><tr><th></th>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+  return `<div class="table-responsive"><table class="table table-sm align-middle mb-0"><thead><tr><th></th>${head}</tr></thead><tbody>${body}</tbody></table></div>
+    <div class="small text-muted mt-1">Nur bei ausreichenden Messungen und klarem Abwärtstrend: grobe Schätzung aus dem Spannungsverlauf der letzten 90 Minuten, keine Garantie.</div>`;
 }
 
 // Ladekoffer: Status der Ladeplatine (kommt per WLAN an den Pi, GET /api/charger)

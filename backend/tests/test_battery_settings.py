@@ -1,8 +1,17 @@
 import copy
+import json
 import unittest
 from unittest.mock import patch
 
 import app as stopwatch
+
+
+class FakeVitalsRedis:
+    def __init__(self):
+        self.lists = {}
+
+    def lrange(self, key, _start, _end):
+        return list(self.lists.get(key, []))
 
 
 class BatterySettingsTests(unittest.TestCase):
@@ -75,3 +84,24 @@ class BatterySettingsTests(unittest.TestCase):
                 response = self.client.post("/api/settings", json={"battery_shutdown_mv": value})
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(self.state, old)
+
+    def test_taster_status_includes_estimated_time_to_shutdown(self):
+        now = 5_000_000
+        self.state["tasters"] = [{"mac": "AA", "letter": "A"}]
+        self.state["vitals"] = {
+            "AA": {"ts": now, "battery": 80, "vbat": 4.015},
+        }
+        redis = FakeVitalsRedis()
+        interval = 5 * 60 * 1000
+        redis.lists[stopwatch.vitals_history.KEY_PREFIX + "AA"] = [
+            json.dumps([now - (17 - i) * interval, 80, 4.1 - i * 0.005, None, None, None])
+            for i in range(18)
+        ]
+
+        with patch.object(stopwatch, "redis_store", redis), patch.object(
+            stopwatch, "now_ms", return_value=now
+        ):
+            taster = self.client.get("/api/taster").json["tasters"][0]
+
+        self.assertEqual(taster["battery_shutdown_mv"], 3300)
+        self.assertAlmostEqual(taster["battery_remaining_min"], 715, delta=5)

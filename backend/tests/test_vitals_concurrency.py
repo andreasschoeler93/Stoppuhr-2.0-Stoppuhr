@@ -19,6 +19,9 @@ class FakeRedis:
         self.data[key] = value
         return True
 
+    def lrange(self, key, start, end):
+        return []
+
 
 class VitalsConcurrencyTests(unittest.TestCase):
     def setUp(self):
