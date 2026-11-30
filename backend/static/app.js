@@ -1694,6 +1694,7 @@ async function loadButtons() {
   const entries = [];
   if (data.starter) entries.push({ t: data.starter, role: "starter", lane: null });
   if (data.finish) entries.push({ t: data.finish, role: "finish", lane: null });
+  if (data.info) entries.push({ t: data.info, role: "info", lane: null });
   Object.keys(data.mapping || {}).forEach(lane => {
     if (data.mapping[lane]) entries.push({ t: data.mapping[lane], role: "bahn", lane });
   });
@@ -1739,6 +1740,7 @@ async function loadButtons() {
   renderButtonList();
   renderStarter();
   renderFinishBox();
+  renderInfoBox();
   renderLanesTable();
   byId("tasterLastRefresh").textContent = "Letzte Aktualisierung: " + new Date().toLocaleTimeString();
 }
@@ -1863,6 +1865,19 @@ function renderFinishBox() {
   box.innerHTML = (f
     ? `<strong>Taster ${escapeHtml(f.letter || "?")}</strong>${f.name ? ` <span class="small text-muted">${escapeHtml(f.name)}</span>` : ""}${warnings ? ` <span class="small">${warnings}</span>` : ""}`
     : `<span class="text-muted small">kein Zieleinlauf – Taster hierher ziehen (optional)</span>`) + pendingHtml;
+}
+
+function renderInfoBox() {
+  const box = byId("infoDrop");
+  if (!box || !box.classList) return;
+  const info = buttons.find(b => b.role === "info");
+  const level = tasterLevel(info, true);
+  box.classList.remove("lvl-danger", "lvl-warning");
+  if (level) box.classList.add("lvl-" + level);
+  const warnings = info ? vitalWarningsHtml(info) : "";
+  box.innerHTML = info
+    ? `<strong>Taster ${escapeHtml(info.letter || "?")}</strong>${info.name ? ` <span class="small text-muted">${escapeHtml(info.name)}</span>` : ""}${warnings ? ` <span class="small">${warnings}</span>` : ""}`
+    : `<span class="text-muted small">kein Info-Taster – Taster hierher ziehen</span>`;
 }
 
 // Messergebnisse des Servers (Zeiten je Lauf und Bahn)
@@ -2415,6 +2430,8 @@ function renderButtonList() {
       slotLabel = "STARTER (aktiv)";
     } else if (btn.role === "finish") {
       slotLabel = "ZIELEINLAUF (aktiv)";
+    } else if (btn.role === "info") {
+      slotLabel = "INFO (aktiv)";
     } else if (btn.pending_lane === "starter") {
       slotLabel = "STARTER (Bereitschaft)";
     } else if (btn.pending_lane === "ziel") {
@@ -2422,13 +2439,14 @@ function renderButtonList() {
     }
 
     const letter = btn.letter || "?";
-    const assigned = btn.role === "starter" || btn.role === "finish" || (btn.role === "bahn" && btn.lane != null);
+    const assigned = btn.role === "starter" || btn.role === "finish" || btn.role === "info" ||
+      (btn.role === "bahn" && btn.lane != null);
     const inUse = assigned || !!btn.pending_lane || !!slotInfo.slot;
     if (inUse) div.classList.add("in-use");
     const lvl = tasterLevel(btn, assigned);
     if (lvl) div.classList.add("lvl-" + lvl);
     const unassignHtml = assigned
-      ? `<button class="btn btn-sm btn-outline-secondary btn-unassign" data-lane="${btn.role === "starter" ? "starter" : btn.role === "finish" ? "ziel" : escapeHtml(String(btn.lane))}">Entfernen</button>`
+      ? `<button class="btn btn-sm btn-outline-secondary btn-unassign" data-lane="${btn.role === "starter" ? "starter" : btn.role === "finish" ? "ziel" : btn.role === "info" ? "info" : escapeHtml(String(btn.lane))}">Entfernen</button>`
       : "";
     div.innerHTML = `
       <div class="taster-header">

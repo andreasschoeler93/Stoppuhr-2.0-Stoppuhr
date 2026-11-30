@@ -1,6 +1,6 @@
 # ----------------------------------------
 # Stoppuhr Webserver
-# Version: v0.44.15
+# Version: v0.45.0
 # Status: stable-beta
 # ----------------------------------------
 
@@ -59,12 +59,13 @@ from werkzeug.exceptions import HTTPException
 from xml_writer import create_xml_heats
 
 
-APP_VERSION: Final[str] = "0.44.15"
+APP_VERSION: Final[str] = "0.45.0"
 DEFAULT_PORT: Final[int] = 1999  # Since JAuswertung expected this port
 EXIT_ERROR: Final[int] = 1
 STATE_KEY: Final[str] = "STATE"
 STARTER_KEY: Final[str] = "starter"
 FINISH_KEY: Final[str] = finish_module.FINISH_KEY
+INFO_KEY: Final[str] = "info"
 STARTER_STOP_MIN_MS: Final[int] = 1500  # Zweiter Starter-Druck davor gilt als Prellen
 STARTER_FINISH_GRACE_MS: Final[int] = 5000  # Kombirolle: so lange nach Lauf-Ende zaehlt ein Druck noch als Zieleinlauf
 TASTER_CLOCK_SYNC_MAX_AGE_MS: Final[int] = 60_000
@@ -1164,7 +1165,7 @@ TASTER_ONLINE_TIMEOUT_MS: Final[int] = 30_000
 
 def _clock_sync_status(st: State, now: int) -> dict[str, Any]:
     mapping = (st.get("assignments") or {}).get("mapping") or {}
-    macs = sorted({str(mac) for mac in mapping.values() if mac})
+    macs = sorted({str(mac) for role, mac in mapping.items() if mac and role != INFO_KEY})
     if not macs:
         return {
             "ready": False,
@@ -1241,6 +1242,7 @@ def get_mapping():
     }
     starter_taster = mac_to_taster.get(current_mapping.get(STARTER_KEY))
     finish_taster = mac_to_taster.get(current_mapping.get(FINISH_KEY))
+    info_taster = mac_to_taster.get(current_mapping.get(INFO_KEY))
 
     # Get the set of MAC addresses that are already assigned to a lane
     mapped_macs = set(current_mapping.values())
@@ -1258,6 +1260,7 @@ def get_mapping():
             "mapping": full_mapping,
             "starter": starter_taster,
             "finish": finish_taster,
+            "info": info_taster,
             "unmapped_taster": unmapped_tasters,
         }
     )
@@ -1379,12 +1382,15 @@ def api_post_assign():
         return jsonify({"ok": False, "error": "missing mac or lane"}), 400
 
     lane_key = str(lane)
+    if lane_key == INFO_KEY and os.environ.get("ROLLE") == "bad":
+        return jsonify({"ok": False, "error": "Der Info-Taster kann nur dem Koffer-Pi zugeordnet werden."}), 400
     current_mapping = st["assignments"]["mapping"]
     pending = st["assignments"].setdefault("pending", {})
 
     occupant = current_mapping.get(lane_key)
     if (
-        occupant
+        lane_key != INFO_KEY
+        and occupant
         and occupant != mac
         and mac not in current_mapping.values()
         and not payload.get("immediate")
@@ -1862,6 +1868,37 @@ def api_mute_alert() -> ResponseReturnValue:
     return jsonify({"ok": True, "muted": state[muted_key]})
 
 
+@app.post("/api/display/acknowledge")
+def api_display_acknowledge() -> ResponseReturnValue:
+    payload = request.get_json(force=True, silent=True) or {}
+    mac = payload.get("mac")
+    if not isinstance(mac, str) or not mac.strip():
+        return jsonify({"ok": False, "error": "Taster-MAC fehlt."}), 400
+    if _lane_for_mac(load_state(), mac.strip()) != INFO_KEY:
+        return jsonify({"ok": False, "error": "Taster ist nicht als Info-Taster zugeordnet."}), 403
+
+    now = now_ms()
+    with _ALERT_STATE_LOCK:
+        state = _alert_state()
+        try:
+            fresh = now - int(state.get("ts") or 0) <= ALERT_STALE_MS
+        except (TypeError, ValueError):
+            fresh = False
+        if not fresh:
+            return jsonify({"ok": True, "acknowledged": 0})
+
+        red = set(state.get("red_alerts") or [])
+        yellow = set(state.get("yellow") or [])
+        red_muted = set(state.get("red_muted") or [])
+        yellow_muted = set(state.get("yellow_muted") or [])
+        acknowledged = len(red - red_muted) + len(yellow - yellow_muted)
+        state["red_muted"] = sorted(red_muted | red)
+        state["yellow_muted"] = sorted(yellow_muted | yellow)
+        state["red"] = False
+        redis_store.set(ALERT_STATE_KEY, json.dumps(state))
+    return jsonify({"ok": True, "acknowledged": acknowledged})
+
+
 @app.get("/api/charger")
 def api_get_charger():
     """Zustand des Ladekoffers mit Statusmeldungen; known=false, solange nie etwas gemeldet wurde."""
@@ -1873,7 +1910,9 @@ def _taster_log_role(st: State, mac: str) -> str:
         return "Funktest"
     lane = _lane_for_mac(st, mac)
     if lane is not None:
-        return {STARTER_KEY: "Starter", FINISH_KEY: "Zieleinlauf"}.get(lane, f"Bahn {lane}")
+        return {STARTER_KEY: "Starter", FINISH_KEY: "Zieleinlauf", INFO_KEY: "Info"}.get(
+            lane, f"Bahn {lane}"
+        )
     pending = next(
         (key for key, value in ((st.get("assignments") or {}).get("pending") or {}).items() if value == mac),
         None,
@@ -3510,6 +3549,8 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
             save_state(st)
             return jsonify({"ok": True, "swapped": True, "lane": swapped})
         return jsonify({"ok": False, "error": f"no lane found for mac {mac_norm}"}), 400
+    if lane == INFO_KEY:
+        return jsonify({"ok": False, "error": "Info-Taster können keine Tastendrücke auslösen."}), 409
 
     if lane == STARTER_KEY:
         previous = (st.get("triggers_per_run") or {}).get(current_key, {}).get(STARTER_KEY)
@@ -3967,6 +4008,29 @@ def _lane_time(presses: Optional[dict[str, Any]], lane: str) -> Optional[int]:
     return max(0, int(press["ts"]) - int(starter["ts"]))
 
 
+INFO_ALERTS_MAX: Final[int] = 4
+
+
+def _info_alerts(now: int) -> list[tuple[str, str]]:
+    state = _alert_state()
+    try:
+        if now - int(state.get("ts") or 0) > ALERT_STALE_MS:
+            return []
+    except (TypeError, ValueError):
+        return []
+
+    alerts: list[tuple[str, str]] = []
+    for level, key, muted_key in (
+        ("danger", "red_alerts", "red_muted"),
+        ("warning", "yellow", "yellow_muted"),
+    ):
+        muted = set(state.get(muted_key) or [])
+        for text in state.get(key) or []:
+            if isinstance(text, str) and text not in muted:
+                alerts.append((level, _display_text(text, 80)))
+    return alerts
+
+
 @app.get("/api/display")
 def api_get_display():
     """
@@ -4043,6 +4107,45 @@ def api_get_display():
         out["role"] = "range"
         out["rssi_warn"] = int(warn)
         out["rssi_crit"] = int(crit)
+        return jsonify(out)
+    if lane == INFO_KEY:
+        out["role"] = "info"
+        if starter:
+            if finished:
+                times = [
+                    t for key in presses if key != STARTER_KEY
+                    if (t := _lane_time(presses, key)) is not None
+                ]
+                out["state"] = "stopped"
+                out["time_ms"] = max(times) if times else 0
+            else:
+                out["state"] = "running"
+                out["elapsed_ms"] = max(0, now - int(starter["ts"]))
+        out["info_lanes_done"] = sum(
+            1 for key in presses if key != STARTER_KEY and _lane_time(presses, key) is not None
+        )
+        out["info_lanes_total"] = len(cards)
+
+        alerts = _info_alerts(now)
+        out["info_alert_count"] = len(alerts)
+        out["info_alert_shown"] = min(len(alerts), INFO_ALERTS_MAX)
+        for index, (level, text) in enumerate(alerts[:INFO_ALERTS_MAX], 1):
+            out[f"info_alert_level_{index}"] = level
+            out[f"info_alert_{index}"] = text
+
+        assigned_macs = {
+            str(assigned_mac)
+            for role, assigned_mac in (st.get("assignments") or {}).get("mapping", {}).items()
+            if assigned_mac and role != INFO_KEY
+        }
+        vitals = st.get("vitals") or {}
+        out["info_device_count"] = len(assigned_macs)
+        out["info_online_count"] = sum(
+            1 for assigned_mac in assigned_macs
+            if (vital := vitals.get(assigned_mac))
+            and vital.get("ts")
+            and now - int(vital["ts"]) <= TASTER_ONLINE_TIMEOUT_MS
+        )
         return jsonify(out)
     if lane is None:
         pending_lane = next(

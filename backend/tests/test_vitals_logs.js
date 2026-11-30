@@ -104,6 +104,22 @@ test("Starter and Zieleinlauf show warnings and offline without healthy vitals",
   assert.match(elements.starterDrop.innerHTML, /Temperatur: 46\.0 °C/);
 });
 
+test("Info Taster assignment is visible and can be removed", () => {
+  const { context, elements, cards } = loadApp();
+  elements.infoDrop = {
+    classList: { add() {}, remove() {} },
+    innerHTML: "",
+  };
+  vm.runInContext(`buttons = [{
+    id: "I", role: "info", letter: "I", mac: "AA:BB", online: true,
+    battery_percent: 80, battery_raw: 80, rssi_dbm: -50
+  }];
+  renderInfoBox(); renderButtonList();`, context);
+  assert.match(elements.infoDrop.innerHTML, /Taster I/);
+  assert.match(cards[0].innerHTML, /INFO \(aktiv\)/);
+  assert.match(cards[0].innerHTML, /data-lane="info"/);
+});
+
 test("lane row stays compact unless a value exceeds a limit", () => {
   const { context, elements } = loadApp();
   const rows = [];

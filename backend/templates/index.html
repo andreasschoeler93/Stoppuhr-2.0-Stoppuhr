@@ -152,6 +152,14 @@
                 <div id="finishDrop" class="drop-target flex-grow-1" data-lane="ziel"></div>
                 <button class="btn btn-sm btn-outline-secondary" id="btnClearFinish">Entfernen</button>
               </div>
+              {% if node_kind != 'bad' %}
+              <div class="d-flex align-items-center mb-2 gap-2">
+                <strong>Info (Koffer):</strong>
+                <div id="infoDrop" class="drop-target flex-grow-1" data-lane="info"></div>
+                <button class="btn btn-sm btn-outline-secondary" id="btnClearInfo">Entfernen</button>
+              </div>
+              <div class="text-muted small mb-2">Der Info-Taster zeigt Laufstatus, Störmeldungen und Tasterdaten. Kurzer Druck wechselt die Ansicht; langes Halten quittiert aktuelle Meldungen.</div>
+              {% endif %}
               <div id="runNotice"></div>
               <div class="table-responsive">
                 <table class="table table-sm table-striped align-middle">
