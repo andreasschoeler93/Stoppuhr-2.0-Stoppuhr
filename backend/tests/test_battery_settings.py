@@ -27,9 +27,11 @@ class BatterySettingsTests(unittest.TestCase):
     def test_defaults_and_legacy_state_are_sent_to_tasters(self):
         del self.state["settings"]["battery_zero_mv"]
         del self.state["settings"]["battery_full_mv"]
+        del self.state["settings"]["battery_shutdown_mv"]
         response = self.client.get("/api/display?mac=AA")
         self.assertEqual(response.status_code, 200)
         self.assertEqual((response.json["battery_zero_mv"], response.json["battery_full_mv"]), (3300, 4000))
+        self.assertEqual(response.json["battery_shutdown_mv"], 3300)
 
     def test_save_and_deliver_limits(self):
         response = self.client.post("/api/settings", json={"battery_zero_mv": 3200, "battery_full_mv": 4100})
@@ -55,3 +57,21 @@ class BatterySettingsTests(unittest.TestCase):
     def test_valid_extreme_range(self):
         response = self.client.post("/api/settings", json={"battery_zero_mv": 2500, "battery_full_mv": 4500})
         self.assertEqual(response.status_code, 200)
+
+    def test_save_critical_shutdown_voltage_and_allow_disabling_it(self):
+        response = self.client.post("/api/settings", json={"battery_shutdown_mv": 3450})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.state["settings"]["battery_shutdown_mv"], "3450")
+        self.assertEqual(self.client.get("/api/display?mac=AA").json["battery_shutdown_mv"], 3450)
+
+        response = self.client.post("/api/settings", json={"battery_shutdown_mv": 0})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get("/api/display?mac=AA").json["battery_shutdown_mv"], 0)
+
+    def test_invalid_critical_shutdown_voltage_is_rejected(self):
+        for value in (2990, 4210, 3305, -1, "NaN", True):
+            with self.subTest(value=value):
+                old = copy.deepcopy(self.state)
+                response = self.client.post("/api/settings", json={"battery_shutdown_mv": value})
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(self.state, old)

@@ -1,4 +1,4 @@
-# Stoppuhr – Pi-Software (v0.45.2)
+# Stoppuhr – Pi-Software (v0.45.3)
 
 Webbasierte Wettkampf-Stoppuhr: ESP32-Taster messen die Zeit, der Raspberry Pi sammelt, wertet aus und
 liefert die Ergebnisse an JAuswertung. Die Taster-Firmware liegt im Repository `Taster`.
@@ -17,7 +17,8 @@ oder [Zwei-Pi-Betrieb (Koffer und Bad)](docs/INSTALLATION-ZWEI-PI.md); Hintergr�
 - Tastendrücke verwenden direkt den beim Druck erfassten SNTP-Zeitstempel des Tasters. Die frühere Einweg-Diagnose „Taster-Zeitstempel minus Pi-Empfangszeit“ wird nicht mehr in den Vitaldaten angezeigt.
 - Taster tauschen über „Bereitschaft“, Vitaldaten mit darunterliegendem Systemstatus, Zwei-Pi-Betrieb mit Ausfallübernahme
 - Ab Pi v0.44.7 erscheinen bei Bahnen, Starter und Zieleinlauf nur Vitalwerte mit gelbem oder rotem Grenzwert; Offline bleibt sichtbar. Die Tasterzuordnung zeigt den WLAN-Namen neben der MAC-Adresse und weiterhin die übrigen Vitaldaten.
-- Ab Pi v0.44.6 und Taster v0.22.2 lassen sich unter **Einstellungen → Experteneinstellungen → Lauf- und Tasterverhalten** die Spannungsgrenzen für 0 % und 100 % für alle Taster festlegen (Standard 3,30 und 4,00 V). Die vorhandene Kennlinie wird auf den Bereich angepasst. 100 % sind keine Aussage über vollständige Ladung; Akkuwarnung und Abschaltung bleiben auf der bisherigen Kennlinie und können deshalb bei anderen angezeigten Prozentwerten auslösen. Offline-Taster übernehmen Änderungen nach Verbindung; nach Neustart gelten bis zur Verbindung Standardwerte. Zuerst beide Pis und dann die Taster aktualisieren.
+- Ab Pi v0.44.6 und Taster v0.22.2 lassen sich unter **Einstellungen → Experteneinstellungen → Lauf- und Tasterverhalten** die Spannungsgrenzen für 0 % und 100 % für alle Taster festlegen (Standard 3,30 und 4,00 V). Die vorhandene Kennlinie wird auf den Bereich angepasst. 100 % sind keine Aussage über vollständige Ladung; die Prozentwarnung verwendet weiterhin die Rohkennlinie, die automatische Abschaltung eine separate Spannungsschwelle. Offline-Taster übernehmen Änderungen nach Verbindung; nach Neustart gelten bis zur Verbindung Standardwerte. Zuerst beide Pis und dann die Taster aktualisieren.
+- Ab Pi v0.45.3 lässt sich die automatische Taster-Abschaltung an eine kritische Spannung koppeln (Standard 3,30 V, mindestens 15 s bestätigt; 0 = aus), unabhängig von Prozentwarnung und Anzeige-Kennlinie. Erfordert Taster-Firmware v0.24.2.
 - Anmeldung für die Oberfläche, WLAN-Daten und Updates (Pi und Taster) aus der Oberfläche
 - Einzelne Taster ausschalten (ab v0.38.0): Einstellungen → „Taster einzeln schlafen schicken“. Buchstabe wählen und im Bestätigungs-Popup erneut eingeben (`POST /api/taster/sleep`). Nur online-Taster; Taster mit Aufgabe werden während eines Laufs abgelehnt.
 - Tab „Vitaldaten“ (ab v0.9.0): je ein Diagramm für Akku, Akkuspannung, Temperatur, Luftfeuchte und WLAN-Stärke mit allen Tastern in eigenen Farben (Zeitfenster bis 48 Stunden). Senkrechte gestrichelte Linien „L<Nr>“ markieren jeden Laufstart.
@@ -236,7 +237,7 @@ cd ~/apps/stoppuhr && git fetch origin --tags && git switch main && git pull --f
 
 ## Projektstatus
 
-Die aktuelle Softwareversion ist `v0.45.2`; die API kennzeichnet den Stand weiterhin als `stable-beta`.
+Die aktuelle Softwareversion ist `v0.45.3`; die API kennzeichnet den Stand weiterhin als `stable-beta`.
 Eine Versionsnummer, automatisierte Tests oder der Zwei-Pi-Failover sind keine Freigabe für einen Wettkampf.
 Vor einem realen Einsatz die [Prüfung vor dem Wettkampf](#prüfung-vor-dem-wettkampf) durchführen und die bekannten
 [Ausfallgrenzen](deploy/zwei-pi/README.md#bekannte-grenzen) berücksichtigen.

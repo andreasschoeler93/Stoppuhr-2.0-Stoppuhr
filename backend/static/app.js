@@ -1456,12 +1456,21 @@ function getStartcardsBaseUrl() {
 
 function batterySettingsPayload() {
   const zeroInput = byId("batteryZeroInput"), fullInput = byId("batteryFullInput");
-  if (!zeroInput.value || !fullInput.value || !zeroInput.checkValidity() || !fullInput.checkValidity()) {
+  const shutdownInput = byId("batteryShutdownInput");
+  if (!zeroInput.value || !fullInput.value ||
+      !zeroInput.checkValidity() || !fullInput.checkValidity()) {
     throw new Error("Bitte gültige Akkugrenzen in 0,01-V-Schritten eingeben.");
   }
+  if (!shutdownInput.value || !shutdownInput.checkValidity()) {
+    throw new Error("Bitte eine gültige Abschaltspannung in 0,01-V-Schritten eingeben.");
+  }
   const zero = Math.round(Number(zeroInput.value) * 1000), full = Math.round(Number(fullInput.value) * 1000);
+  const shutdown = Math.round(Number(shutdownInput.value) * 1000);
   if (full - zero < 100) throw new Error("Die Akkugrenzen müssen mindestens 0,10 V auseinanderliegen.");
-  return { battery_zero_mv: zero, battery_full_mv: full };
+  if (shutdown !== 0 && (shutdown < 3000 || shutdown > 4200)) {
+    throw new Error("Die Abschaltspannung muss 0 (aus) oder zwischen 3,00 und 4,20 V liegen.");
+  }
+  return { battery_zero_mv: zero, battery_full_mv: full, battery_shutdown_mv: shutdown };
 }
 
 async function loadSettingsIntoUI() {
@@ -1474,7 +1483,7 @@ async function loadSettingsIntoUI() {
   byId("starterIsFinishInput").checked = s.starter_is_finish === "1";
   byId("starterIsFinishQuick").checked = s.starter_is_finish === "1";
   byId("lowBatteryPctInput").value = s.low_battery_pct ?? "10";
-  byId("lowBatteryMinInput").value = s.low_battery_min ?? "5";
+  byId("batteryShutdownInput").value = (Number(s.battery_shutdown_mv ?? 3300) / 1000).toFixed(2);
   byId("batteryZeroInput").value = (Number(s.battery_zero_mv ?? 3300) / 1000).toFixed(2);
   byId("batteryFullInput").value = (Number(s.battery_full_mv ?? 4000) / 1000).toFixed(2);
   byId("tasterSoundsInput").checked = (s.taster_sounds ?? "1") === "1";
@@ -2794,7 +2803,6 @@ async function init() {
         shutdown_grace_s: byId("shutdownGraceInput").value,
         starter_is_finish: byId("starterIsFinishInput").checked,
         low_battery_pct: byId("lowBatteryPctInput").value,
-        low_battery_min: byId("lowBatteryMinInput").value,
         ...batterySettingsPayload(),
         alert_beep_yellow: byId("alertBeepYellow").checked,
         alert_beep_red: byId("alertBeepRed").checked,
