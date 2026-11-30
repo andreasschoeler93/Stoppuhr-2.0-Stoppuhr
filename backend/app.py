@@ -1,6 +1,6 @@
 # ----------------------------------------
 # Stoppuhr Webserver
-# Version: v0.45.0
+# Version: v0.45.1
 # Status: stable-beta
 # ----------------------------------------
 
@@ -59,7 +59,7 @@ from werkzeug.exceptions import HTTPException
 from xml_writer import create_xml_heats
 
 
-APP_VERSION: Final[str] = "0.45.0"
+APP_VERSION: Final[str] = "0.45.1"
 DEFAULT_PORT: Final[int] = 1999  # Since JAuswertung expected this port
 EXIT_ERROR: Final[int] = 1
 STATE_KEY: Final[str] = "STATE"
@@ -2398,9 +2398,13 @@ def _load_ota() -> Optional[dict[str, Any]]:
 
 
 def _taster_has_task(st: State, mac: str) -> bool:
-    """True, wenn der Taster einer Bahn (oder dem Starter) zugeordnet oder dafuer vorgemerkt ist."""
+    """True, wenn der Taster eine Wettkampfrolle hat oder dafuer vorgemerkt ist."""
     assignments = st.get("assignments") or {}
-    return mac in (assignments.get("mapping") or {}).values() or mac in (assignments.get("pending") or {}).values()
+    mapping = assignments.get("mapping") or {}
+    pending = assignments.get("pending") or {}
+    return any(value == mac and role != INFO_KEY for role, value in mapping.items()) or any(
+        value == mac and role != INFO_KEY for role, value in pending.items()
+    )
 
 
 def _ota_hold_ms(st: State) -> int:

@@ -16,8 +16,11 @@ class FakeRedis:
     def get(self, key):
         return self.data.get(key)
 
-    def set(self, key, value):
+    def set(self, key, value, nx=False, **_kwargs):
+        if nx and key in self.data:
+            return False
         self.data[key] = value
+        return True
 
     def delete(self, key):
         self.data.pop(key, None)
@@ -56,6 +59,11 @@ class FirmwareUpdateTests(unittest.TestCase):
         self.assertEqual(offer["ota_size"], 100)
         self.assertEqual(len(offer["ota_md5"]), 32)
         self.assertNotIn("ota_version", self.client.get("/api/display?mac=B").json)
+
+    def test_assigned_info_taster_can_receive_firmware_offer(self):
+        self.state["assignments"]["mapping"][stopwatch.INFO_KEY] = "A"
+        self.assertTrue(self._deploy().json["ok"])
+        self.assertEqual(json.loads(self.redis.get(stopwatch.OTA_KEY))["macs"], ["A"])
 
     def test_download_only_for_offered_taster(self):
         self._deploy()
