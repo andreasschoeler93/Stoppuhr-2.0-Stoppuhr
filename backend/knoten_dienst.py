@@ -167,8 +167,16 @@ def system_loop() -> None:
         time.sleep(10)
 
 
+def poe_oled_loop() -> None:
+    import poe_oled
+
+    poe_oled.run()
+
+
 if __name__ == "__main__":
     threading.Thread(target=wlan_loop, daemon=True).start()
     threading.Thread(target=names_loop, daemon=True).start()
     threading.Thread(target=system_loop, daemon=True).start()
+    if os.environ.get("ROLLE", "").strip().lower() == "bad":
+        threading.Thread(target=poe_oled_loop, name="poe-oled", daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", node_info.NODE_PORT), Handler).serve_forever()

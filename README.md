@@ -1,4 +1,4 @@
-# Stoppuhr – Pi-Software (v0.45.5)
+# Stoppuhr – Pi-Software (v0.45.6)
 
 Webbasierte Wettkampf-Stoppuhr: ESP32-Taster messen die Zeit, der Raspberry Pi sammelt, wertet aus und
 liefert die Ergebnisse an JAuswertung. Die Taster-Firmware liegt im Repository `Taster`.
@@ -16,6 +16,7 @@ oder [Zwei-Pi-Betrieb (Koffer und Bad)](docs/INSTALLATION-ZWEI-PI.md); Hintergr�
 - Der Zeitabgleich der zugeordneten Taster wird vor dem Start auf der Stoppuhr-Seite angezeigt. Grün bedeutet, dass jeder Taster seit seiner letzten WLAN-Verbindung eine SNTP-Synchronisierung gemeldet hat, die höchstens 60 Sekunden zurückliegt (Taster-Firmware ab v0.19.5). Das ist eine Bereitschaftsprüfung, keine Garantie für 5-ms-Genauigkeit; WLAN-SNTP kann diese Genauigkeit nicht pauschal garantieren.
 - Tastendrücke verwenden direkt den beim Druck erfassten SNTP-Zeitstempel des Tasters. Die frühere Einweg-Diagnose „Taster-Zeitstempel minus Pi-Empfangszeit“ wird nicht mehr in den Vitaldaten angezeigt.
 - Taster tauschen über „Bereitschaft“, Vitaldaten mit darunterliegendem Systemstatus, Zwei-Pi-Betrieb mit Ausfallübernahme
+- Ab Pi v0.45.6 zeigt das OLED des Waveshare PoE HAT (B) auf dem Bad-Pi den Online-Status beider Pis sowie, ob der jeweilige Stoppuhr-Dienst läuft. Die Anzeige aktualisiert sich alle 5 s und startet mit dem Knoten-Dienst; I²C muss auf dem Pi aktiviert sein.
 - Ab Pi v0.44.7 erscheinen bei Bahnen, Starter und Zieleinlauf nur Vitalwerte mit gelbem oder rotem Grenzwert; Offline bleibt sichtbar. Die Tasterzuordnung zeigt den WLAN-Namen neben der MAC-Adresse und weiterhin die übrigen Vitaldaten.
 - Ab Pi v0.44.6 und Taster v0.22.2 lassen sich unter **Einstellungen → Experteneinstellungen → Lauf- und Tasterverhalten** die Spannungsgrenzen für 0 % und 100 % für alle Taster festlegen (Standard 3,30 und 4,00 V). Die vorhandene Kennlinie wird auf den Bereich angepasst. 100 % sind keine Aussage über vollständige Ladung; die Prozentwarnung verwendet weiterhin die Rohkennlinie, die automatische Abschaltung eine separate Spannungsschwelle. Offline-Taster übernehmen Änderungen nach Verbindung; nach Neustart gelten bis zur Verbindung Standardwerte. Zuerst beide Pis und dann die Taster aktualisieren.
 - Ab Pi v0.45.3 lässt sich die automatische Taster-Abschaltung an eine kritische Spannung koppeln (Standard 3,30 V, mindestens 15 s bestätigt; 0 = aus), unabhängig von Prozentwarnung und Anzeige-Kennlinie. Erfordert Taster-Firmware v0.24.2.
