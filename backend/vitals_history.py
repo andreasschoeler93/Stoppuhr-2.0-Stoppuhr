@@ -148,6 +148,25 @@ def history_pi(r: Any, name: str, since_ms: int = 0) -> list[list[Any]]:
     return points
 
 
+def latest_pi(r: Any, name: str) -> list[Any] | None:
+    """Liest nur den neuesten Pi-Messpunkt aus Redis."""
+    raw = r.lindex(PI_PREFIX + name, -1)
+    if raw is None:
+        return None
+    try:
+        point = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    if (
+        not isinstance(point, list)
+        or len(point) != len(PI_FIELDS) + 1
+        or isinstance(point[0], bool)
+        or not isinstance(point[0], (int, float))
+    ):
+        return None
+    return point
+
+
 def add_charger(r: Any, ts_ms: int, status: dict[str, Any]) -> None:
     """Messpunkt der Ladekoffer-Sensoren (Temperatur, Luftfeuchte, Strom)."""
     try:

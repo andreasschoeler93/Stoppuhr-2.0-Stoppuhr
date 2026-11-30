@@ -22,6 +22,10 @@ class FakeRedis:
     def lrange(self, key, start, end):
         return list(self.lists.get(key, []))
 
+    def lindex(self, key, index):
+        values = self.lists.get(key, [])
+        return values[index] if values else None
+
 
 class VitalsHistoryTest(unittest.TestCase):
     def test_add_and_filter(self):
@@ -63,6 +67,13 @@ class VitalsHistoryTest(unittest.TestCase):
         self.assertEqual(vitals_history.history_pi(r, "Koffer-Pi", 1500), [[2000, None, None, None]])
         self.assertEqual(len(vitals_history.history_pi(r, "Koffer-Pi")), 2)
         self.assertEqual(vitals_history.history_pi(r, "Bad-Pi"), [])
+        self.assertEqual(vitals_history.latest_pi(r, "Koffer-Pi"), [2000, None, None, None])
+        self.assertIsNone(vitals_history.latest_pi(r, "Bad-Pi"))
+
+    def test_latest_pi_ignores_malformed_points(self):
+        r = FakeRedis()
+        r.rpush(vitals_history.PI_PREFIX + "Bad-Pi", "not-json")
+        self.assertIsNone(vitals_history.latest_pi(r, "Bad-Pi"))
 
     def test_charger_history(self):
         r = FakeRedis()

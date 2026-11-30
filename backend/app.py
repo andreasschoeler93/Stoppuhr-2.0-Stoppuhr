@@ -1,6 +1,6 @@
 # ----------------------------------------
 # Stoppuhr Webserver
-# Version: v0.45.1
+# Version: v0.45.2
 # Status: stable-beta
 # ----------------------------------------
 
@@ -59,7 +59,7 @@ from werkzeug.exceptions import HTTPException
 from xml_writer import create_xml_heats
 
 
-APP_VERSION: Final[str] = "0.45.1"
+APP_VERSION: Final[str] = "0.45.2"
 DEFAULT_PORT: Final[int] = 1999  # Since JAuswertung expected this port
 EXIT_ERROR: Final[int] = 1
 STATE_KEY: Final[str] = "STATE"
@@ -2128,6 +2128,15 @@ def _pi_name(node: dict[str, Any]) -> str:
     return {"koffer": "Koffer-Pi", "bad": "Bad-Pi"}.get(kind, "Pi")
 
 
+def _info_pi_names() -> list[str]:
+    role = os.environ.get("ROLLE", "").strip().lower()
+    own_name = _pi_name({"kind": role})
+    peer_name = {"koffer": "Bad-Pi", "bad": "Koffer-Pi"}.get(role)
+    if os.environ.get("PEER_IP", "").strip() and peer_name:
+        return [own_name, peer_name]
+    return [own_name]
+
+
 def _record_pi_vitals() -> None:
     """Zeichnet alle 10 s die Werte beider Pis auf; Fehler hier duerfen nie stoeren."""
     while True:
@@ -4013,6 +4022,8 @@ def _lane_time(presses: Optional[dict[str, Any]], lane: str) -> Optional[int]:
 
 
 INFO_ALERTS_MAX: Final[int] = 4
+INFO_LANES_MAX: Final[int] = 10
+INFO_PI_ONLINE_MS: Final[int] = 30_000
 
 
 def _info_alerts(now: int) -> list[tuple[str, str]]:
@@ -4040,10 +4051,10 @@ def api_get_display():
     """
     Anzeigedaten fuer ein Taster-Display (GET /api/display?mac=...).
 
-    role: none | starter | lane. state: ready | running | stopped | inactive.
+    role: none | starter | lane | info. state: ready | running | stopped | inactive.
     elapsed_ms: Laufzeit seit dem Start (nur state running), time_ms: gestoppte Zeit.
     last_*: letzter abgeschlossener Lauf (bei Bahn: letzte Zeit dieser Bahn).
-    lanes (nur Starter): Bahnen des Laufs als "bahn,zustand,ms;..." (w/r/s, ms nur bei s).
+    lanes (Starter, Zieleinlauf, Info): Bahnen als "bahn,zustand,ms;..." (w/r/s/i).
     wait_ms/since: optionale begrenzte Warteabfrage fuer den Starter; state_seq ist die Aenderungskennung.
     """
     mac = request.args.get("mac", "").strip()
@@ -4125,10 +4136,62 @@ def api_get_display():
             else:
                 out["state"] = "running"
                 out["elapsed_ms"] = max(0, now - int(starter["ts"]))
+        cards_by_lane = {
+            int(card["Bahn"]): card
+            for card in cards
+            if str(card.get("Bahn", "")).isdigit()
+            and 1 <= int(card["Bahn"]) <= INFO_LANES_MAX
+        }
+        lane_count = min(
+            max(out["max_lane"], max(cards_by_lane, default=0)),
+            INFO_LANES_MAX,
+        )
+        lane_parts = []
+        for lane_number in range(1, lane_count + 1):
+            lane_key = str(lane_number)
+            card = cards_by_lane.get(lane_number)
+            lane_time = _lane_time(presses, lane_key)
+            if not card or (finished and lane_time is None):
+                lane_state = "i"
+            elif lane_time is not None:
+                lane_state = "s"
+            elif starter and not finished:
+                lane_state = "r"
+            else:
+                lane_state = "w"
+            lane_parts.append(
+                f"{lane_number},{lane_state},{lane_time if lane_time is not None else -1}"
+            )
+        out["info_lane_count"] = lane_count
+        out["lanes"] = ";".join(lane_parts)
         out["info_lanes_done"] = sum(
             1 for key in presses if key != STARTER_KEY and _lane_time(presses, key) is not None
         )
         out["info_lanes_total"] = len(cards)
+
+        pi_names = _info_pi_names()
+        out["info_pi_count"] = len(pi_names)
+        for index, name in enumerate(pi_names, 1):
+            point = vitals_history.latest_pi(redis_store, name)
+            age_s = -1
+            is_online = False
+            metrics = {"cpu_temp_x10": -1, "cpu_percent": -1, "mem_percent": -1}
+            if point:
+                age_ms = max(0, now - int(point[0]))
+                age_s = min(age_ms // 1000, 65_534)
+                is_online = age_ms <= INFO_PI_ONLINE_MS
+                for field, value, multiplier in (
+                    ("cpu_temp_x10", point[1], 10),
+                    ("cpu_percent", point[2], 1),
+                    ("mem_percent", point[3], 1),
+                ):
+                    if isinstance(value, (int, float)) and not isinstance(value, bool):
+                        metrics[field] = int(round(value * multiplier))
+            out[f"info_pi_{index}_name"] = name
+            out[f"info_pi_{index}_online"] = is_online
+            out[f"info_pi_{index}_age_s"] = age_s
+            for field, value in metrics.items():
+                out[f"info_pi_{index}_{field}"] = value
 
         alerts = _info_alerts(now)
         out["info_alert_count"] = len(alerts)

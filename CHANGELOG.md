@@ -5,6 +5,7 @@ Jede Version ist als Git-Tag `vX.Y.Z` markiert und kann in der Weboberfläche un
 
 | Version | Datum | Änderung |
 |---|---|---|
+| v0.45.2 | 2026-11-30 | Info-Taster: rote und gelbe Meldungen als quittierungspflichtige Popups, farbige Bahnzustände und Vitaldaten beider Pis. Taster-Firmware v0.24.1 erforderlich. |
 | v0.45.1 | 2026-11-30 | Info-Taster bleiben auch nach ihrer Zuordnung für Taster-Firmware-Updates über OTA erreichbar. |
 | v0.45.0 | 2026-11-30 | Info-Taster dem Koffer-Pi zuordnen: Laufstatus, aktive Störmeldungen und Taster-Vitaldaten auf umschaltbaren Displayseiten; langes Halten quittiert aktuelle Meldungen. Taster-Firmware v0.24.0 erforderlich. |
 | v0.44.15 | 2026-11-26 | Langzeitlog zeigt alle Taster gemeinsam; Kurven lassen sich per MAC ein- und ausblenden und verbinden fehlende Messzeitpunkte, um Trends sichtbar zu machen. |

@@ -40,7 +40,7 @@ class InfoDisplayTests(unittest.TestCase):
             item.start()
             self.addCleanup(item.stop)
 
-    def test_info_assignment_is_listed_and_its_display_includes_status_alerts_and_device_health(self):
+    def test_info_display_includes_lane_states_pi_vitals_and_alerts(self):
         now = 1_800_000_000_000
         self.state["assignments"]["mapping"] = {
             stopwatch.INFO_KEY: "INFO",
@@ -53,6 +53,7 @@ class InfoDisplayTests(unittest.TestCase):
             {"mac": "LANE1", "letter": "A"},
         ]
         self.state["startcards_per_run"] = {"1": [{"Bahn": "1"}, {"Bahn": "2"}]}
+        self.state["startcards"]["max_lane"] = 3
         self.state["triggers_per_run"] = {
             "1": {
                 stopwatch.STARTER_KEY: {"ts": now - 5000},
@@ -71,7 +72,18 @@ class InfoDisplayTests(unittest.TestCase):
             "yellow_muted": ["WLAN schwach"],
         }))
 
-        with patch.object(stopwatch, "now_ms", return_value=now):
+        with (
+            patch.object(stopwatch, "now_ms", return_value=now),
+            patch.dict(os.environ, {"ROLLE": "koffer", "PEER_IP": "192.0.2.2"}),
+            patch.object(
+                stopwatch.vitals_history,
+                "latest_pi",
+                side_effect=[
+                    [now - 5000, 55.5, 12.4, 30.2],
+                    [now - 45_000, 61.2, 20.0, 40.0],
+                ],
+            ),
+        ):
             mapping = self.client.get("/api/mapping").get_json()
             display = self.client.get("/api/display?mac=INFO").get_json()
 
@@ -81,7 +93,18 @@ class InfoDisplayTests(unittest.TestCase):
         self.assertEqual(display["run"], 1)
         self.assertEqual(display["elapsed_ms"], 5000)
         self.assertEqual((display["info_lanes_done"], display["info_lanes_total"]), (1, 2))
+        self.assertEqual(display["info_lane_count"], 3)
+        self.assertEqual(display["lanes"], "1,s,4000;2,r,-1;3,i,-1")
         self.assertEqual((display["info_online_count"], display["info_device_count"]), (1, 2))
+        self.assertEqual(display["info_pi_count"], 2)
+        self.assertEqual(display["info_pi_1_name"], "Koffer-Pi")
+        self.assertTrue(display["info_pi_1_online"])
+        self.assertEqual(display["info_pi_1_age_s"], 5)
+        self.assertEqual(display["info_pi_1_cpu_temp_x10"], 555)
+        self.assertEqual(display["info_pi_1_cpu_percent"], 12)
+        self.assertEqual(display["info_pi_1_mem_percent"], 30)
+        self.assertFalse(display["info_pi_2_online"])
+        self.assertEqual(display["info_pi_2_age_s"], 45)
         self.assertEqual(display["info_alert_count"], 1)
         self.assertEqual(display["info_alert_1"], "Akku kritisch")
         self.assertEqual(display["info_alert_level_1"], "danger")
