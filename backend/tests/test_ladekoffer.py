@@ -190,6 +190,40 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(body["status"]["slots"][0]["vbat"], 4.15)
         self.assertNotIn("CHARGER_SLOTS_HIST", self.redis.lists)
 
+    def test_charger_poll_builds_beep_alerts_from_server_data_without_dashboard(self):
+        stopwatch.app.config["AUTH_DISABLED"] = True
+        now = 1_000_000
+        state = stopwatch._default_state()
+        state["tasters"] = [{"mac": "AA:BB", "letter": "A"}]
+        state["assignments"]["mapping"]["1"] = "AA:BB"
+        state["vitals"]["AA:BB"] = {
+            "ts": now, "battery": 10, "battery_raw": 10, "vbat": 3.8,
+            "temp": 25, "humidity": 40, "rssi": -50,
+        }
+        with patch.object(stopwatch, "load_state", return_value=state), \
+                patch.object(stopwatch, "now_ms", return_value=now), \
+                patch.object(stopwatch, "_current_pi_alert_nodes", return_value=[{
+                    "name": "Koffer-Pi", "reachable": True, "cpu_temp": 82.4,
+                    "cpu_percent": 20, "mem_percent": 30, "disk_percent": 40,
+                }]):
+            response = self.client.post(
+                "/api/charger", json=payload(temp=65, humidity=95, rssi=-90)
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()["beep"]["red_on"], 1)
+        alerts = json.loads(self.redis.get(stopwatch.ALERT_STATE_KEY))
+        self.assertEqual(
+            alerts["red_alerts"],
+            [
+                "Koffer-Pi: CPU-Temperatur kritisch.",
+                "Ladekoffer: Luftfeuchte kritisch.",
+                "Ladekoffer: Temperatur kritisch.",
+                "Ladekoffer: WLAN-Signal kritisch.",
+                "Taster A: Akku kritisch.",
+            ],
+        )
+
     def test_vitals_pi_omits_unused_charger_slot_history(self):
         stopwatch.app.config["AUTH_DISABLED"] = True
         cluster = {"self": {"kind": "koffer"}, "peer": {"configured": False}}

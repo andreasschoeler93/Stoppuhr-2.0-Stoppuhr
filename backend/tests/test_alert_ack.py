@@ -29,8 +29,13 @@ class AlertAckTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         self.client = stopwatch.app.test_client()
 
-    def report(self, yellow, red):
-        response = self.client.post("/api/alert-state", json={"yellow": yellow, "red": red})
+    def report(self, yellow, red, now=None):
+        with patch.object(stopwatch, "_system_alert_texts", return_value=(yellow, red)):
+            if now is None:
+                response = self.client.post("/api/alert-state", json={})
+            else:
+                with patch.object(stopwatch, "now_ms", return_value=now):
+                    response = self.client.post("/api/alert-state", json={})
         self.assertEqual(response.status_code, 200)
         return json.loads(self.redis.data[stopwatch.ALERT_STATE_KEY])
 
@@ -72,19 +77,28 @@ class AlertAckTests(unittest.TestCase):
     def test_mute_one_warning_preserves_other_and_new_occurrences(self):
         red_a = "Taster I: Akku kritisch (4 %)."
         red_b = "Taster K: Akku kritisch (5 %)."
-        self.report([], [red_a, red_b])
-        response = self.client.post("/api/alert-state/mute", json={"alert": red_a})
+        now = 1_000_000
+        self.report([], [red_a, red_b], now)
+        with patch.object(stopwatch, "now_ms", return_value=now + 1):
+            response = self.client.post("/api/alert-state/mute", json={"alert": red_a})
         self.assertEqual(response.status_code, 200)
-        state = self.report([], ["Taster I: Akku kritisch (3 %).", red_b])
+        state = self.report([], ["Taster I: Akku kritisch (3 %).", red_b], now + 2)
         self.assertEqual(state["red_muted"], ["Taster I: Akku kritisch."])
         self.assertTrue(state["red"])
-        response = self.client.post("/api/alert-state/mute", json={"alert": red_b})
+        with patch.object(stopwatch, "now_ms", return_value=now + 3):
+            response = self.client.post("/api/alert-state/mute", json={"alert": red_b})
         self.assertEqual(response.status_code, 200)
         self.assertFalse(json.loads(self.redis.data[stopwatch.ALERT_STATE_KEY])["red"])
-        self.report([], [])
-        state = self.report([], [red_a])
-        self.assertEqual(state["red_muted"], [])
-        self.assertTrue(state["red"])
+        self.report([], [], now + 4)
+        state = self.report([], [red_a], now + 5)
+        self.assertEqual(
+            state["red_muted"], ["Taster I: Akku kritisch.", "Taster K: Akku kritisch."]
+        )
+        self.assertFalse(state["red"])
+        self.report([], [], now + stopwatch.ALERT_REPEAT_MUTE_MS + 10)
+        expired = self.report([], [red_a], now + stopwatch.ALERT_REPEAT_MUTE_MS + 11)
+        self.assertEqual(expired["red_muted"], [])
+        self.assertTrue(expired["red"])
 
     def test_visual_alerts_are_independent_of_sound_and_mute(self):
         state = self.report(["Gelbe Meldung"], ["Rote Meldung"])
@@ -113,33 +127,40 @@ class AlertAckTests(unittest.TestCase):
         yellow_a = "Taster H: WLAN-Signal auffällig (-76 dBm)."
         yellow_a_updated = "Taster H: WLAN-Signal auffällig (-75 dBm)."
         yellow_b = "Taster J: Akku auffällig (30 %)."
-        initial = self.report([yellow_a], [])
-        response = self.client.post(
-            "/api/alert-state/mute", json={"alert": yellow_a, "level": "warning"}
-        )
+        now = 2_000_000
+        initial = self.report([yellow_a], [], now)
+        with patch.object(stopwatch, "now_ms", return_value=now + 1):
+            response = self.client.post(
+                "/api/alert-state/mute", json={"alert": yellow_a, "level": "warning"}
+            )
         self.assertEqual(response.status_code, 200)
         with patch.object(stopwatch, "now_ms", return_value=initial["ts"]):
             config = stopwatch._beep_config(stopwatch._default_state())
         self.assertEqual(config["yellow_on"], 0)
 
-        updated = self.report([yellow_a_updated, yellow_b], [])
+        updated = self.report([yellow_a_updated, yellow_b], [], now + 2)
         self.assertEqual(updated["yellow_muted"], ["Taster H: WLAN-Signal auffällig."])
         self.assertEqual(updated["yellow_seq"], 2)
-        self.assertEqual(
-            self.client.post("/api/alert-state", json={
-                "yellow": [yellow_a_updated, yellow_b], "red": [],
-            }).get_json()["yellow_muted_texts"],
-            [yellow_a_updated],
-        )
+        with patch.object(
+            stopwatch, "_system_alert_texts", return_value=([yellow_a_updated, yellow_b], [])
+        ), patch.object(stopwatch, "now_ms", return_value=updated["ts"]):
+            response = self.client.post("/api/alert-state", json={})
+        self.assertEqual(response.get_json()["yellow_muted_texts"], [yellow_a_updated])
         with patch.object(stopwatch, "now_ms", return_value=updated["ts"]):
             config = stopwatch._beep_config(stopwatch._default_state())
         self.assertEqual(config["yellow_on"], 1)
 
-        self.report([], [])
-        again = self.report([yellow_a], [])
-        self.assertEqual(again["yellow_muted"], [])
+        self.report([], [], now + 3)
+        again = self.report([yellow_a], [], now + 4)
+        self.assertEqual(again["yellow_muted"], ["Taster H: WLAN-Signal auffällig."])
         self.assertEqual(again["yellow_seq"], 3)
         with patch.object(stopwatch, "now_ms", return_value=again["ts"]):
+            config = stopwatch._beep_config(stopwatch._default_state())
+        self.assertEqual(config["yellow_on"], 0)
+        self.report([], [], now + stopwatch.ALERT_REPEAT_MUTE_MS + 2)
+        expired = self.report([yellow_a], [], now + stopwatch.ALERT_REPEAT_MUTE_MS + 3)
+        self.assertEqual(expired["yellow_muted"], [])
+        with patch.object(stopwatch, "now_ms", return_value=expired["ts"]):
             config = stopwatch._beep_config(stopwatch._default_state())
         self.assertEqual(config["yellow_on"], 1)
 

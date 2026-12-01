@@ -599,12 +599,6 @@ async function refreshAllAlerts() {
   }
 }
 
-// Der Ton kommt aus dem Pieper des Ladekoffers: das Dashboard meldet seine gelben/roten Meldungen an den Pi
-function alertTexts(level) {
-  return [...document.querySelectorAll(`#chargerAlerts .alert-${level}, #sensorAlerts .alert-${level}`)]
-    .map(el => el.querySelector(".alert-text").textContent.trim());
-}
-
 function updateMutedAlerts(level, mutedTexts) {
   document.querySelectorAll(`#chargerAlerts .alert-${level}, #sensorAlerts .alert-${level}`).forEach(el => {
     const button = el.querySelector(".alert-mute");
@@ -616,7 +610,7 @@ function updateMutedAlerts(level, mutedTexts) {
 }
 
 async function reportAlerts() {
-  const result = await apiPost("/api/alert-state", { yellow: alertTexts("warning"), red: alertTexts("danger") });
+  const result = await apiPost("/api/alert-state", {});
   updateMutedAlerts("danger", result.muted_texts || []);
   updateMutedAlerts("warning", result.yellow_muted_texts || []);
 }

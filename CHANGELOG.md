@@ -5,6 +5,7 @@ Jede Version ist als Git-Tag `vX.Y.Z` markiert und kann in der Weboberfläche un
 
 | Version | Datum | Änderung |
 |---|---|---|
+| v0.45.8 | 2026-12-01 | Dashboard-Meldungen serverseitig aus Taster-, Pi- und Kofferwerten ermitteln; Koffer-Pieptöne funktionieren ohne geöffnetes Dashboard. Quittierungen unterdrücken dieselbe Meldung 30 Minuten lang auch nach kurzem Verschwinden. |
 | v0.45.7 | 2026-11-30 | Zwei-Pi-Ausfallübernahme wartet auf den vollständigen Redis-Abgleich, bevor ein zurückkehrender Pi übernehmen darf. Alle Tasteranzeigen können Statusänderungen per Long-Poll zeitnah übernehmen (Firmware v0.24.6). |
 | v0.45.6 | 2026-11-30 | Bad-Pi: OLED am Waveshare PoE HAT (B) zeigt den Erreichbarkeitsstatus beider Pis und den Zustand der Stoppuhr-Dienste. |
 | v0.45.5 | 2026-11-30 | Info-Taster können Meldungen ohne Web-Login quittieren. Akku-Restzeit wird pro Taster aus bis zu zwei manuell gestarteten Referenzzyklen gelernt; Akkuwechsel-Kalibrierung zurücksetzbar. |

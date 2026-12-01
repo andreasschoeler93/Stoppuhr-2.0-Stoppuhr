@@ -1,6 +1,6 @@
 # ----------------------------------------
 # Stoppuhr Webserver
-# Version: v0.45.7
+# Version: v0.45.8
 # Status: stable-beta
 # ----------------------------------------
 
@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -60,7 +61,7 @@ from werkzeug.exceptions import HTTPException
 from xml_writer import create_xml_heats
 
 
-APP_VERSION: Final[str] = "0.45.7"
+APP_VERSION: Final[str] = "0.45.8"
 DEFAULT_PORT: Final[int] = 1999  # Since JAuswertung expected this port
 EXIT_ERROR: Final[int] = 1
 STATE_KEY: Final[str] = "STATE"
@@ -566,6 +567,8 @@ _STATE_LOCK_TIMEOUT_S: Final[float] = 0.25
 _STATE_LOCK_OWNER_LOCK: Final = threading.Lock()
 _STATE_LOCK_OWNER: Optional[dict[str, Any]] = None
 _ALERT_STATE_LOCK: Final = threading.Lock()
+_PI_ALERT_STATUS_LOCK: Final = threading.Lock()
+_PI_ALERT_STATUS: dict[str, Any] = {"ts": 0, "nodes": []}
 _VITAL_LOCKS: Final = tuple(threading.Lock() for _ in range(256))
 _CHARGER_LOCK: Final = threading.Lock()
 _TELEMETRY_LOCK_TIMEOUT_S: Final[float] = 1.0
@@ -1223,10 +1226,13 @@ def _clock_sync_status(st: State, now: int) -> dict[str, Any]:
     }
 
 
-def _taster_with_vitals(taster: Taster, vitals: dict[str, Vital]) -> dict[str, Any]:
+def _taster_with_vitals(
+    taster: Taster, vitals: dict[str, Vital], now: Optional[int] = None
+) -> dict[str, Any]:
     """Taster-Eintrag um Vitaldaten und Online-Status (anhand des letzten Vitals-ts) ergaenzen."""
     v = vitals.get(taster.get("mac")) or {}
     last_seen = v.get("ts")
+    current_time = now_ms() if now is None else now
     return {
         **taster,
         "battery": v.get("battery"),
@@ -1239,7 +1245,7 @@ def _taster_with_vitals(taster: Taster, vitals: dict[str, Vital]) -> dict[str, A
         "ssid": v.get("ssid"),
         "last_seen_ts": last_seen,
         "online_since": v.get("online_since"),
-        "online": bool(last_seen) and now_ms() - int(last_seen) <= TASTER_ONLINE_TIMEOUT_MS,
+        "online": bool(last_seen) and current_time - int(last_seen) <= TASTER_ONLINE_TIMEOUT_MS,
     }
 
 
@@ -1553,8 +1559,12 @@ def api_post_charger():
         with _measure_step(steps, "zustand_laden"):
             st = load_state()
         with _measure_step(steps, "alarmstatus"):
-            reply: dict[str, Any] = {"ok": True, "wake": _wake_config(st), "beep": _beep_config(st)}
-        now = status["ts"]
+            now = status["ts"]
+            yellow, red = _system_alert_texts(st, now)
+            _store_alert_state(yellow, red, now)
+            reply: dict[str, Any] = {
+                "ok": True, "wake": _wake_config(st), "beep": _beep_config(st, now),
+            }
         if payload.get("sleep_unassigned") is True:
             grace_s = max(1, _int_setting(st, "shutdown_grace_s", 10))
             sleeping = {
@@ -1778,6 +1788,7 @@ def api_charger_firmware_delete():
 
 ALERT_STATE_KEY: Final[str] = "ALERT_STATE"
 ALERT_STALE_MS: Final[int] = 30_000
+ALERT_REPEAT_MUTE_MS: Final[int] = 30 * 60_000
 
 
 def _alert_state() -> dict[str, Any]:
@@ -1795,11 +1806,170 @@ def _alert_identity(text: str) -> str:
     return re.sub(r"\s*\(zuletzt vor [^)]*\)", "", text)
 
 
-def _beep_config(st: State) -> dict[str, Any]:
+def _current_pi_alert_nodes(now: int) -> list[dict[str, Any]]:
+    with _PI_ALERT_STATUS_LOCK:
+        ts = int(_PI_ALERT_STATUS.get("ts") or 0)
+        nodes = [dict(node) for node in _PI_ALERT_STATUS.get("nodes", [])]
+    if not ts:
+        return []
+    if now - ts > ALERT_STALE_MS:
+        return [{"name": name, "reachable": False} for name in _info_pi_names()]
+    return nodes
+
+
+def _system_alert_texts(st: State, now: int) -> tuple[list[str], list[str]]:
+    alerts: dict[str, list[str]] = {"warning": [], "danger": []}
+    rules = limits_module.merged(st.get("settings", {}).get("limits"))
+
+    def add_metric(who: str, value: Any, rule: dict[str, Any], label: str, decimals: int, unit: str) -> None:
+        if value is None or not isinstance(rule.get("values"), list) or len(rule["values"]) != 2:
+            return
+        try:
+            number = float(value)
+            warn, critical = (float(limit) for limit in rule["values"])
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(number):
+            return
+        if rule.get("dir") == "low":
+            level = "danger" if number <= critical else "warning" if number <= warn else None
+        else:
+            level = "danger" if number >= critical else "warning" if number >= warn else None
+        if level:
+            word = "kritisch" if level == "danger" else "auffällig"
+            alerts[level].append(f"{who}: {label} {word} ({number:.{decimals}f} {unit}).")
+
+    assignments = (st.get("assignments") or {}).get("mapping") or {}
+    role_by_mac: dict[str, str] = {}
+    for key, label in ((STARTER_KEY, "Starter"), (FINISH_KEY, "Zieleinlauf")):
+        mac = assignments.get(key)
+        if mac:
+            role_by_mac[str(mac)] = label
+    info_mac = assignments.get(INFO_KEY)
+    for lane, mac in assignments.items():
+        if mac and lane not in (STARTER_KEY, FINISH_KEY, INFO_KEY):
+            role_by_mac[str(mac)] = f"Bahn {lane}"
+    mapped_macs = {str(mac) for mac in assignments.values() if mac}
+
+    for taster in st.get("tasters") or []:
+        mac = taster.get("mac")
+        if mac and mac == info_mac:
+            continue
+        who = f"Taster {taster.get('letter') or '?'}"
+        role = role_by_mac.get(str(mac)) if mac else None
+        if mac and str(mac) in mapped_macs and role is None:
+            continue
+        vital_taster = _taster_with_vitals(taster, st.get("vitals") or {}, now)
+        if not vital_taster["online"]:
+            if role:
+                alerts["danger"].append(f"{who} ({role}) ist offline.")
+            continue
+        taster_rules = rules["taster"]
+        battery = vital_taster.get("battery_raw")
+        if battery is None:
+            battery = vital_taster.get("battery")
+        add_metric(who, battery, taster_rules["battery"], "Akku", 0, "%")
+        add_metric(who, vital_taster.get("vbat"), taster_rules["vbat"], "Akkuspannung", 2, "V")
+        add_metric(who, vital_taster.get("temp"), taster_rules["temp"], "Temperatur", 1, "°C")
+        add_metric(who, vital_taster.get("humidity"), taster_rules["humidity"], "Luftfeuchte", 0, "%")
+        add_metric(who, vital_taster.get("rssi"), taster_rules["rssi"], "WLAN-Signal", 0, "dBm")
+
+    for node in _current_pi_alert_nodes(now):
+        who = node.get("name") or "Pi"
+        if not node.get("reachable"):
+            alerts["danger"].append(f"{who}: nicht erreichbar.")
+            continue
+        pi_rules = rules["pi"]
+        add_metric(who, node.get("cpu_temp"), pi_rules["cpu_temp"], "CPU-Temperatur", 1, "°C")
+        add_metric(who, node.get("cpu_percent"), pi_rules["cpu_percent"], "CPU-Last", 0, "%")
+        add_metric(who, node.get("mem_percent"), pi_rules["mem_percent"], "Speicher", 0, "%")
+        add_metric(who, node.get("disk_percent"), pi_rules["disk_percent"], "SD-Karte", 0, "%")
+
+    charger = ladekoffer.evaluate(ladekoffer.load(redis_store), now)
+    if charger.get("known"):
+        for message in charger.get("messages") or []:
+            if message.get("level") == "error":
+                alerts["danger"].append(message["text"])
+            elif message.get("level") == "warn":
+                alerts["warning"].append(message["text"])
+        status = charger.get("status") if charger.get("online") else None
+        if status:
+            charger_rules = rules["charger"]
+            add_metric("Ladekoffer", status.get("temp"), charger_rules["temp"], "Temperatur", 1, "°C")
+            add_metric("Ladekoffer", status.get("humidity"), charger_rules["humidity"], "Luftfeuchte", 0, "%")
+            add_metric("Ladekoffer", status.get("rssi"), charger_rules["rssi"], "WLAN-Signal", 0, "dBm")
+
+    return alerts["warning"], alerts["danger"]
+
+
+def _retain_muted(
+    previous: dict[str, Any], current: set[str], previous_current: set[str],
+    muted_key: str, until_key: str, now: int,
+) -> tuple[list[str], dict[str, int]]:
+    previous_muted = set(previous.get(muted_key) or [])
+    previous_until = previous.get(until_key)
+    previous_until = previous_until if isinstance(previous_until, dict) else {}
+    retained: set[str] = set()
+    retained_until: dict[str, int] = {}
+    for identity in previous_muted:
+        raw_until = previous_until.get(identity)
+        try:
+            muted_until = int(raw_until) if raw_until is not None else None
+        except (TypeError, ValueError):
+            muted_until = None
+        was_active = identity in previous_current
+        is_active = identity in current
+        if is_active and (was_active or (muted_until is not None and muted_until > now)):
+            retained.add(identity)
+            retained_until[identity] = muted_until if muted_until is not None else now + ALERT_REPEAT_MUTE_MS
+        elif not is_active:
+            if muted_until is None and was_active:
+                muted_until = now + ALERT_REPEAT_MUTE_MS
+            if muted_until is not None and muted_until > now:
+                retained.add(identity)
+                retained_until[identity] = muted_until
+    return sorted(retained), retained_until
+
+
+def _store_alert_state(yellow: list[str], red: list[str], now: int) -> dict[str, Any]:
+    yellow_ids = sorted({_alert_identity(text) for text in yellow})[:50]
+    red_ids = sorted({_alert_identity(text) for text in red})[:50]
+    with _ALERT_STATE_LOCK:
+        previous = _alert_state()
+        yellow_seq = int(previous.get("yellow_seq") or 0)
+        red_seq = int(previous.get("red_seq") or 0)
+        if any(text not in (previous.get("yellow") or []) for text in yellow_ids):
+            yellow_seq += 1
+        if any(text not in (previous.get("red_alerts") or []) for text in red_ids):
+            red_seq += 1
+        yellow_muted, yellow_muted_until = _retain_muted(
+            previous, set(yellow_ids), set(previous.get("yellow") or []),
+            "yellow_muted", "yellow_muted_until", now,
+        )
+        red_muted, red_muted_until = _retain_muted(
+            previous, set(red_ids), set(previous.get("red_alerts") or []),
+            "red_muted", "red_muted_until", now,
+        )
+        state = {
+            "ts": now,
+            "yellow": yellow_ids,
+            "yellow_muted": yellow_muted,
+            "yellow_muted_until": yellow_muted_until,
+            "red": bool(set(red_ids) - set(red_muted)),
+            "red_alerts": red_ids,
+            "red_muted": red_muted,
+            "red_muted_until": red_muted_until,
+            "yellow_seq": yellow_seq,
+            "red_seq": red_seq,
+        }
+        redis_store.set(ALERT_STATE_KEY, json.dumps(state))
+    return state
+
+
+def _beep_config(st: State, now: Optional[int] = None) -> dict[str, Any]:
     """Tonvorgaben und unabhaengige optische Dashboard-Meldungen fuer den Ladekoffer."""
     state = _alert_state()
-    # Meldet kein Dashboard mehr (Laptop zu), gibt es auch keine Meldungen
-    fresh = now_ms() - int(state.get("ts") or 0) <= ALERT_STALE_MS
+    fresh = (now_ms() if now is None else now) - int(state.get("ts") or 0) <= ALERT_STALE_MS
     settings = st.get("settings", {})
     yellow_muted = set(state.get("yellow_muted") or [])
     yellow_active = bool(set(state.get("yellow") or []) - yellow_muted)
@@ -1822,47 +1992,19 @@ def _beep_config(st: State) -> dict[str, Any]:
 
 @app.post("/api/alert-state")
 def api_post_alert_state() -> ResponseReturnValue:
-    """Das Dashboard meldet seine aktuellen gelben/roten Meldungen; der Ladekoffer holt sich daraus den Ton."""
-    payload = request.get_json(force=True, silent=True) or {}
-
-    def texts(key: str) -> list[str]:
-        items = payload.get(key)
-        if not isinstance(items, list):
-            return []
-        identities = set()
-        for item in items:
-            identities.add(_alert_identity(str(item)))
-        return sorted(identities)[:50]
-
-    yellow, red = texts("yellow"), texts("red")
-    with _ALERT_STATE_LOCK:
-        prev = _alert_state()
-        seq = int(prev.get("yellow_seq") or 0)
-        red_seq = int(prev.get("red_seq") or 0)
-        if any(t not in (prev.get("yellow") or []) for t in yellow):
-            seq += 1
-        if any(t not in (prev.get("red_alerts") or []) for t in red):
-            red_seq += 1
-        red_muted = sorted(set(prev.get("red_muted") or []).intersection(red))
-        yellow_muted = sorted(set(prev.get("yellow_muted") or []).intersection(yellow))
-        redis_store.set(
-            ALERT_STATE_KEY, json.dumps({
-                "ts": now_ms(), "yellow": yellow, "yellow_muted": yellow_muted,
-                "red": bool(set(red) - set(red_muted)),
-                "red_alerts": red, "red_muted": red_muted, "yellow_seq": seq, "red_seq": red_seq,
-            })
-        )
-    raw_yellow = payload.get("yellow")
-    raw_red = payload.get("red")
+    """Aktualisiert den Alarmzustand aus Serverdaten und liefert die Quittierungen."""
+    now = now_ms()
+    yellow, red = _system_alert_texts(load_state(), now)
+    state = _store_alert_state(yellow, red, now)
+    red_muted = set(state["red_muted"])
+    yellow_muted = set(state["yellow_muted"])
     yellow_muted_texts = [
-        text for text in (raw_yellow if isinstance(raw_yellow, list) else [])
-        if isinstance(text, str) and _alert_identity(text) in yellow_muted
+        text for text in yellow if _alert_identity(text) in yellow_muted
     ]
-    muted_texts = [text for text in (raw_red if isinstance(raw_red, list) else []) if isinstance(text, str)
-                   and _alert_identity(text) in red_muted]
+    muted_texts = [text for text in red if _alert_identity(text) in red_muted]
     return jsonify({
-        "ok": True, "muted": red_muted, "muted_texts": muted_texts,
-        "yellow_muted": yellow_muted, "yellow_muted_texts": yellow_muted_texts,
+        "ok": True, "muted": state["red_muted"], "muted_texts": muted_texts,
+        "yellow_muted": state["yellow_muted"], "yellow_muted_texts": yellow_muted_texts,
     })
 
 
@@ -1876,17 +2018,23 @@ def api_mute_alert() -> ResponseReturnValue:
     if level not in ("warning", "danger"):
         return jsonify({"ok": False, "error": "Ungültige Warnstufe."}), 400
     identity = _alert_identity(text)
+    now = now_ms()
     with _ALERT_STATE_LOCK:
         state = _alert_state()
         alerts_key, muted_key = (
             ("yellow", "yellow_muted") if level == "warning" else ("red_alerts", "red_muted")
         )
         alerts = state.get(alerts_key) or []
-        if identity not in alerts or now_ms() - int(state.get("ts") or 0) > ALERT_STALE_MS:
+        if identity not in alerts or now - int(state.get("ts") or 0) > ALERT_STALE_MS:
             return jsonify({"ok": False, "error": "Warnmeldung nicht mehr aktuell."}), 409
         muted = set(state.get(muted_key) or [])
         muted.add(identity)
         state[muted_key] = sorted(muted)
+        until_key = "yellow_muted_until" if level == "warning" else "red_muted_until"
+        until = state.get(until_key)
+        until = until if isinstance(until, dict) else {}
+        until[identity] = now + ALERT_REPEAT_MUTE_MS
+        state[until_key] = until
         if level == "danger":
             state["red"] = bool(set(alerts) - muted)
         redis_store.set(ALERT_STATE_KEY, json.dumps(state))
@@ -1919,6 +2067,11 @@ def api_display_acknowledge() -> ResponseReturnValue:
         acknowledged = len(red - red_muted) + len(yellow - yellow_muted)
         state["red_muted"] = sorted(red_muted | red)
         state["yellow_muted"] = sorted(yellow_muted | yellow)
+        for key, identities in (("red_muted_until", red), ("yellow_muted_until", yellow)):
+            until = state.get(key)
+            until = until if isinstance(until, dict) else {}
+            until.update({identity: now + ALERT_REPEAT_MUTE_MS for identity in identities})
+            state[key] = until
         state["red"] = False
         redis_store.set(ALERT_STATE_KEY, json.dumps(state))
     return jsonify({"ok": True, "acknowledged": acknowledged})
@@ -2162,6 +2315,27 @@ def _info_pi_names() -> list[str]:
     return [own_name]
 
 
+def _cache_pi_alert_status(data: dict[str, Any], ts: int) -> None:
+    nodes = [data.get("self") or {}]
+    peer = data.get("peer") or {}
+    if peer.get("configured"):
+        nodes.append(peer)
+    snapshot = [
+        {
+            "name": _pi_name(node),
+            "reachable": bool(node.get("reachable")),
+            "cpu_temp": node.get("cpu_temp"),
+            "cpu_percent": node.get("cpu_percent"),
+            "mem_percent": node.get("mem_percent"),
+            "disk_percent": node.get("disk_percent"),
+        }
+        for node in nodes
+    ]
+    with _PI_ALERT_STATUS_LOCK:
+        _PI_ALERT_STATUS["ts"] = ts
+        _PI_ALERT_STATUS["nodes"] = snapshot
+
+
 def _record_pi_vitals() -> None:
     """Zeichnet alle 10 s die Werte beider Pis auf; Fehler hier duerfen nie stoeren."""
     while True:
@@ -2169,6 +2343,7 @@ def _record_pi_vitals() -> None:
         try:
             data = node_info.cluster_status()
             ts = now_ms()
+            _cache_pi_alert_status(data, ts)
             for n in [data["self"]] + ([data["peer"]] if data["peer"].get("reachable") else []):
                 vitals_history.add_pi(redis_store, _pi_name(n), ts, n)
         except Exception:  # noqa: BLE001

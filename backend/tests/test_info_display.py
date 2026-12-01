@@ -145,6 +145,9 @@ class InfoDisplayTests(unittest.TestCase):
         self.assertFalse(state["red"])
         self.assertEqual(state["red_muted"], ["Fehler A"])
         self.assertEqual(state["yellow_muted"], ["Warnung B"])
+        expected_expiry = now + stopwatch.ALERT_REPEAT_MUTE_MS
+        self.assertEqual(state["red_muted_until"], {"Fehler A": expected_expiry})
+        self.assertEqual(state["yellow_muted_until"], {"Warnung B": expected_expiry})
 
     def test_info_button_cannot_generate_race_triggers(self):
         self.state["assignments"]["mapping"][stopwatch.INFO_KEY] = "INFO"
