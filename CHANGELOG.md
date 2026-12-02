@@ -5,6 +5,7 @@ Jede Version ist als Git-Tag `vX.Y.Z` markiert und kann in der Weboberfläche un
 
 | Version | Datum | Änderung |
 |---|---|---|
+| v0.46.2 | 2026-12-02 | Vitaldaten: Akku-Referenzzähler über den Aktionen anordnen, damit die Taster-Spalten schmaler bleiben. |
 | v0.46.1 | 2026-12-02 | Vitaldaten: Akku-Referenz kompakter anzeigen, inklusive kurzer Aktionen für Start, weiteren Zyklus, Erneuerung und Zurücksetzen. |
 | v0.46.0 | 2026-12-02 | Einstellungen: Für jeden Pi einen startfähigen SD-Karten-Klon auf eine angeschlossene USB-Zielkarte erstellen, inklusive Datenträgerprüfung und Fortschritt. Die Zielkarte wird vollständig überschrieben; Pi-Updates und Backups sind während des jeweils anderen Vorgangs gesperrt. |
 | v0.45.9 | 2026-12-02 | Weboberfläche: Bootstrap lokal ausliefern; Live-Statusabfragen im Leerlauf auf 1 s reduzieren, nicht überlappen und in Hintergrund-Tabs pausieren; Uhren nur für sichtbare aktive Läufe aktualisieren; unabhängige Startdaten parallel laden. |

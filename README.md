@@ -1,4 +1,4 @@
-# Stoppuhr – Pi-Software (v0.46.1)
+# Stoppuhr – Pi-Software (v0.46.2)
 
 Webbasierte Wettkampf-Stoppuhr: ESP32-Taster messen die Zeit, der Raspberry Pi sammelt, wertet aus und
 liefert die Ergebnisse an JAuswertung. Die Taster-Firmware liegt im Repository `Taster`.
@@ -247,7 +247,7 @@ cd ~/apps/stoppuhr && git fetch origin --tags && git switch main && git pull --f
 
 ## Projektstatus
 
-Die aktuelle Softwareversion ist `v0.46.1`; die API kennzeichnet den Stand weiterhin als `stable-beta`.
+Die aktuelle Softwareversion ist `v0.46.2`; die API kennzeichnet den Stand weiterhin als `stable-beta`.
 Eine Versionsnummer, automatisierte Tests oder der Zwei-Pi-Failover sind keine Freigabe für einen Wettkampf.
 Vor einem realen Einsatz die [Prüfung vor dem Wettkampf](#prüfung-vor-dem-wettkampf) durchführen und die bekannten
 [Ausfallgrenzen](deploy/zwei-pi/README.md#bekannte-grenzen) berücksichtigen.

@@ -89,9 +89,14 @@ test("vitals status keeps completed reference cycles compact and labeled", () =>
   const calibrationRow = html.split("<tr>").slice(1).map(item => item.split("</tr>")[0])
     .find(item => item.includes("Akku-Referenz"));
   assert.ok(calibrationRow);
+  assert.match(calibrationRow, /d-inline-flex flex-column align-items-center gap-1/);
   assert.match(calibrationRow, />2\/2</);
   assert.match(calibrationRow, />Neu<\/button>/);
   assert.match(calibrationRow, />Reset<\/button>/);
+  const countPosition = calibrationRow.indexOf(">2/2</span>");
+  const actionsPosition = calibrationRow.indexOf('<span class="d-inline-flex align-items-center gap-1">', countPosition + 1);
+  assert.ok(actionsPosition > countPosition);
+  assert.ok(actionsPosition < calibrationRow.indexOf(">Neu</button>"));
   assert.match(calibrationRow, /älteste Messung wird ersetzt/);
   assert.doesNotMatch(calibrationRow.replace(/<[^>]+>/g, ""), /Referenzzyklen|Zyklus erneuern|Zurücksetzen/);
 });

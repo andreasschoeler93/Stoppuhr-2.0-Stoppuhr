@@ -497,8 +497,8 @@ function vitalsStatusHtml() {
     const startTitle = cycles === 0 ? "Akku-Referenz starten"
       : cycles < 2 ? "Zweiten Referenzzyklus starten"
         : "Neuen Referenzzyklus starten; nach Abschluss wird die älteste Messung ersetzt";
-    return `<span class="d-inline-flex align-items-center gap-1"><span class="small" aria-label="${cycles} von 2 gültigen Messungen" title="${cycles} von 2 gültigen Messungen">${cycles}/2</span>${warning}${button("start", startLabel, startTitle, "btn-outline-primary", disabled)}${
-      cycles ? button("reset", "Reset", "Gelernte Akku-Referenz zurücksetzen", "btn-outline-secondary") : ""}</span>`;
+    return `<span class="d-inline-flex flex-column align-items-center gap-1"><span class="d-inline-flex align-items-center gap-1"><span class="small" aria-label="${cycles} von 2 gültigen Messungen" title="${cycles} von 2 gültigen Messungen">${cycles}/2</span>${warning}</span><span class="d-inline-flex align-items-center gap-1">${button("start", startLabel, startTitle, "btn-outline-primary", disabled)}${
+      cycles ? button("reset", "Reset", "Gelernte Akku-Referenz zurücksetzen", "btn-outline-secondary") : ""}</span></span>`;
   };
   const remaining = t => {
     if (!t.online) return "–";
