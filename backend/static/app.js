@@ -2,6 +2,8 @@
 
 function byId(id) { return document.getElementById(id); }
 
+function pageIsVisible() { return document.visibilityState !== "hidden"; }
+
 function formatTime(ms) {
   if (!ms) return "–";
   try { return new Date(ms).toLocaleTimeString(); } catch { return "–"; }
@@ -1953,6 +1955,11 @@ function renderInfoBox() {
 let runStatus = { current_run: null, current_attempt: 1, current_key: null, runs: {} };
 let serverOffsetMs = 0; // Serverzeit minus Browserzeit
 let lastServerKey = null;
+let runStatusPollTimer = null;
+let runStatusPollFailed = false;
+let runStatusPollInFlight = false;
+let runStatusPollingEnabled = false;
+let clockUpdateTimer = null;
 let lastUnresolvedFinish = null;
 let lastUnresolvedLane = null;
 let lastDeferredPresses = null;
@@ -2274,6 +2281,7 @@ async function loadRunStatus() {
   }
   lastServerKey = serverKey;
   updateClocks();
+  syncClockUpdateTimer();
 }
 
 function formatMs(ms) {
@@ -2307,6 +2315,50 @@ function updateClocks() {
     td.className = cls;
   });
   updateFinishUi(runKey, run);
+}
+
+function displayedRunIsActive() {
+  if (!currentRun) return false;
+  const runKey = String(currentRun) === String(runStatus.current_run)
+    ? runStatus.current_key
+    : latestAttemptKeyForRun(currentRun);
+  return !!runStatus.runs?.[runKey]?.running;
+}
+
+function syncClockUpdateTimer() {
+  const shouldUpdate = pageIsVisible() && displayedRunIsActive();
+  if (shouldUpdate && clockUpdateTimer === null) {
+    clockUpdateTimer = setInterval(updateClocks, 50);
+  } else if (!shouldUpdate && clockUpdateTimer !== null) {
+    clearInterval(clockUpdateTimer);
+    clockUpdateTimer = null;
+  }
+}
+
+function runStatusPollDelay() {
+  const serverRunKey = String(runStatus.current_key ?? "");
+  const serverRunIsActive = !!runStatus.runs?.[serverRunKey]?.running;
+  return displayedRunIsActive() || serverRunIsActive ? 250 : 1000;
+}
+
+function scheduleRunStatusPoll(delayMs = 250) {
+  if (!pageIsVisible() || runStatusPollInFlight) return;
+  clearTimeout(runStatusPollTimer);
+  runStatusPollTimer = setTimeout(async () => {
+    runStatusPollTimer = null;
+    if (!pageIsVisible()) return;
+    runStatusPollInFlight = true;
+    try {
+      await loadRunStatus();
+      runStatusPollFailed = false;
+    } catch (error) {
+      if (!runStatusPollFailed) console.error("Laufstatus konnte nicht aktualisiert werden:", error);
+      runStatusPollFailed = true;
+    } finally {
+      runStatusPollInFlight = false;
+      if (pageIsVisible()) scheduleRunStatusPoll(runStatusPollDelay());
+    }
+  }, delayMs);
 }
 
 function setHtmlIfChanged(el, html) {
@@ -2667,6 +2719,7 @@ function renderLanesTable() {
 
   attachDropTargets();
   updateClocks();
+  syncClockUpdateTimer();
 }
 
 // -----------------------------
@@ -2756,13 +2809,24 @@ async function refreshCluster() {
 // Init
 // -----------------------------
 async function init() {
-  try {
-    const v = await apiGet("/api/version");
-    byId("appVersion").textContent = v.version || "–";
-  } catch {}
+  document.addEventListener("visibilitychange", () => {
+    if (pageIsVisible()) {
+      if (runStatusPollingEnabled) scheduleRunStatusPoll(0);
+    } else {
+      clearTimeout(runStatusPollTimer);
+      runStatusPollTimer = null;
+    }
+    syncClockUpdateTimer();
+  });
 
-  await loadSettingsIntoUI();
-  await loadStartcardsFromBackend().catch(() => { updateStartcardsStatusLine(); updateSetupPlacement(); });
+  const versionLoad = apiGet("/api/version").then(v => {
+    byId("appVersion").textContent = v.version || "–";
+  }).catch(() => {});
+  const startcardsLoad = loadStartcardsFromBackend().catch(() => {
+    updateStartcardsStatusLine();
+    updateSetupPlacement();
+  });
+  await Promise.all([versionLoad, loadSettingsIntoUI(), startcardsLoad]);
   loadClientIp().catch(e => showClientIpError(e.message));
 
   byId("laufSelect").addEventListener("change", (e) => {
@@ -3007,9 +3071,10 @@ async function init() {
   byId("archive-tab").addEventListener("shown.bs.tab", () => refreshArchive().catch(e => { byId("archiveList").textContent = "Fehler: " + e.message; }));
   window.addEventListener("resize", () => { if (vitalsData) drawVitals(); drawLongtermVitals(); });
   setInterval(() => {
-    if (byId("vitals").classList.contains("active")) refreshVitals().catch(() => {});
+    if (pageIsVisible() && byId("vitals").classList.contains("active")) refreshVitals().catch(() => {});
   }, 10000);
   setInterval(() => {
+    if (!pageIsVisible()) return;
     if (byId("settings").classList.contains("active")) {
       refreshFirmware().catch(() => {});
       refreshWifi().catch(() => {});
@@ -3017,6 +3082,7 @@ async function init() {
     }
   }, 5000);
   setInterval(() => {
+    if (!pageIsVisible()) return;
     if (byId("settings").classList.contains("active")) {
       refreshTasterSounds().catch(e => {
         byId("tasterSoundsStatus").textContent = "Aktueller Tasterton-Status nicht verfügbar: " + e.message;
@@ -3032,23 +3098,33 @@ async function init() {
   byId("btnRefreshStatus").addEventListener("click", () => refreshSystemStatus().catch(e => alert("Status laden fehlgeschlagen: " + e.message)));
 
   // initial loads
-  await refreshSystemStatus().catch(() => {});
-  setInterval(() => refreshCluster().catch(() => {}), 5000);
+  refreshSystemStatus().catch(() => {});
+  setInterval(() => {
+    if (pageIsVisible()) refreshCluster().catch(() => {});
+  }, 5000);
   // Update-Hinweise auch ohne geöffnete Einstellungen aktuell halten
-  setTimeout(() => refreshCluster().then(refreshPiUpdate).catch(() => {}), 3000);
-  setInterval(() => refreshPiUpdate().catch(() => {}), 600000);
+  setTimeout(() => {
+    if (pageIsVisible()) refreshCluster().then(refreshPiUpdate).catch(() => {});
+  }, 3000);
+  setInterval(() => {
+    if (pageIsVisible()) refreshPiUpdate().catch(() => {});
+  }, 600000);
   // Grenzwerte zuerst laden, damit Farben und Balken von Anfang an stimmen
   renderLimitsForm();
   await loadLimits().catch(() => {});
+  await Promise.all([
+    loadButtons().catch(() => {}),
+    loadRunStatus().catch(() => {}),
+  ]);
   byId("btnSaveLimits").addEventListener("click", () => saveLimits(false));
   byId("btnResetLimits").addEventListener("click", () => {
     if (window.confirm("Alle Grenzwerte auf die Standardwerte zurücksetzen?")) saveLimits(true);
   });
   refreshAllAlerts();
-  setInterval(refreshAllAlerts, 10000);
-  await loadButtons().catch(() => {});
+  setInterval(() => {
+    if (pageIsVisible()) refreshAllAlerts();
+  }, 10000);
   renderTestButtons();
-  await loadRunStatus().catch(() => {});
   // Beim Start den Lauf anzeigen, der auf dem Server aktuell ist
   const serverRun = String(runStatus.current_run ?? "");
   if (serverRun && [...byId("laufSelect").options].some(o => o.value === serverRun)) {
@@ -3056,13 +3132,14 @@ async function init() {
     currentRun = serverRun;
     renderLanesTable();
   }
+  runStatusPollingEnabled = true;
   setInterval(() => {
-    if (setupShownInFront()) loadStartcardsFromBackend().catch(() => {});
+    if (pageIsVisible() && setupShownInFront()) loadStartcardsFromBackend().catch(() => {});
   }, 3000);
-  setInterval(() => { loadRunStatus().catch(() => {}); }, 250);
-  setInterval(updateClocks, 50);
+  scheduleRunStatusPoll(runStatusPollDelay());
   // Taster-Liste regelmaessig aktualisieren (nicht waehrend Drag&Drop)
   setInterval(() => {
+    if (!pageIsVisible()) return;
     if (document.querySelector(".taster-card.dragging")) return;
     loadButtons().catch(() => {});
   }, 5000);
@@ -3074,6 +3151,7 @@ async function init() {
     return `${pad(Math.floor(cs / 6000))}:${pad(Math.floor(cs / 100) % 60)},${pad(cs % 100)}`;
   };
   async function refreshExport() {
+    if (!pageIsVisible()) return;
     try {
       const res = await fetch("/legacy/heats.xml", { cache: "no-store" });
       const text = await res.text();
@@ -3102,7 +3180,10 @@ async function init() {
     const open = view.classList.toggle("d-none") === false;
     byId("btnToggleExport").textContent = open ? "Live-Ansicht schließen" : "Live-Ansicht öffnen";
     clearInterval(exportTimer);
-    if (open) { refreshExport(); exportTimer = setInterval(refreshExport, 2000); }
+    if (open) {
+      refreshExport();
+      exportTimer = setInterval(refreshExport, 2000);
+    }
   });
 
   // JAuswertung haengt Port 1999 und /legacy/heats.xml selbst an: eingetragen wird nur die IP
