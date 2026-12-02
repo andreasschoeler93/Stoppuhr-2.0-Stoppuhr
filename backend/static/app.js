@@ -35,6 +35,8 @@ let buttons = []; // from backend
 let laneAssignments = {}; // lane -> {active, pending}
 let maxLane = 0;
 let tasterSoundsRevision = 0;
+const sdBackupRefreshPending = new Set();
+const sdBackupData = {};
 
 // -----------------------------
 // Vitaldaten-Diagramme (Canvas, ohne Bibliothek)
@@ -1410,6 +1412,160 @@ async function refreshPiUpdate() {
   }
   byId("piLocked").classList.toggle("d-none", !own.value.competition_started);
   updateHintsRefresh().catch(() => {});
+}
+
+function formatSdBackupSize(bytes) {
+  const size = Number(bytes);
+  return Number.isFinite(size) && size >= 0
+    ? `${(size / (1024 ** 3)).toLocaleString("de-DE", { maximumFractionDigits: 1 })} GiB`
+    : "unbekannt";
+}
+
+function updateSdBackupButton(side) {
+  const data = sdBackupData[side] || {};
+  const job = data.job || {};
+  const busy = job.state === "running" || Boolean(data.update_in_progress);
+  const selected = (data.targets || []).some(
+    target => target.id === byId("sdBackupTarget_" + side).value && target.eligible
+  );
+  byId("btnSdBackup_" + side).disabled = busy || !selected;
+}
+
+function renderSdBackup(side, data) {
+  sdBackupData[side] = data;
+  const select = byId("sdBackupTarget_" + side);
+  const button = byId("btnSdBackup_" + side);
+  const status = byId("sdBackupStatus_" + side);
+  const source = byId("sdBackupSource_" + side);
+  const progress = byId("sdBackupProgress_" + side);
+  const progressBar = byId("sdBackupProgressBar_" + side);
+  const errorBox = byId("sdBackupError_" + side);
+  const job = data.job || {};
+  const targets = Array.isArray(data.targets) ? data.targets : [];
+  const running = job.state === "running";
+  const updating = Boolean(data.update_in_progress);
+  const previous = select.value;
+  const eligible = targets.filter(target => target.eligible);
+
+  source.textContent = data.source
+    ? `${data.source.device} (${formatSdBackupSize(data.source.size_bytes)})`
+    : (updating ? "Pi-Update läuft" : "nicht verfügbar");
+  select.textContent = "";
+  select.add(new Option(
+    updating ? "Während des Pi-Updates nicht verfügbar" :
+      (targets.length ? "Zielkarte auswählen" : "Keine USB-Zielkarte erkannt"),
+    ""
+  ));
+  for (const target of targets) {
+    const reason = target.reason ? ` – ${target.reason}` : "";
+    const mounted = target.mounted ? " · wird ausgehängt" : "";
+    const label = `${target.model || "USB-Datenträger"} · ${target.device} · ${formatSdBackupSize(target.size_bytes)}${mounted}${reason}`;
+    const option = new Option(label, target.id);
+    option.disabled = !target.eligible;
+    select.add(option);
+  }
+  if ([...select.options].some(option => option.value === previous && !option.disabled)) {
+    select.value = previous;
+  } else {
+    select.value = "";
+  }
+
+  const percent = Math.max(0, Math.min(100, Number(job.progress_percent) || 0));
+  progress.classList.toggle("d-none", !running);
+  progress.setAttribute("aria-valuenow", String(percent));
+  progressBar.style.width = `${percent}%`;
+  progressBar.textContent = `${percent}%`;
+
+  if (running) {
+    status.textContent = `Klon wird erstellt: ${formatSdBackupSize(job.bytes_copied)} von ${formatSdBackupSize(job.total_bytes)} kopiert.`;
+    button.textContent = "Klon läuft …";
+  } else if (updating) {
+    status.textContent = "Ein Pi-Update läuft. Das Backup ist vorübergehend gesperrt.";
+    button.textContent = "Klon erstellen";
+  } else if (job.state === "completed") {
+    status.textContent = `Letzter Klon abgeschlossen (${formatSdBackupSize(job.bytes_copied)} kopiert).`;
+    button.textContent = "Klon erneut erstellen";
+  } else if (job.state === "failed") {
+    status.textContent = "Letzter Klon fehlgeschlagen.";
+    button.textContent = "Erneut versuchen";
+  } else {
+    status.textContent = eligible.length
+      ? `${eligible.length} geeignete USB-Zielkarte${eligible.length === 1 ? "" : "n"} erkannt.`
+      : "Keine geeignete USB-Zielkarte erkannt.";
+    button.textContent = "Klon erstellen";
+  }
+
+  const error = data.error || (job.state === "failed" ? job.error : "");
+  errorBox.textContent = error ? `Fehler: ${error}` : "";
+  errorBox.classList.toggle("d-none", !error);
+  select.disabled = running || updating || !targets.length;
+  updateSdBackupButton(side);
+}
+
+async function getSdBackupStatus(path) {
+  const response = await fetch(path, { headers: { "Accept": "application/json" } });
+  if (response.status === 401) {
+    location.href = "/login";
+    throw new Error("Nicht angemeldet");
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || data.message || `HTTP ${response.status}`);
+  return data;
+}
+
+async function refreshSdBackup(side) {
+  if (sdBackupRefreshPending.has(side)) return;
+  sdBackupRefreshPending.add(side);
+  try {
+    const query = side === "peer" ? "?target=peer" : "";
+    renderSdBackup(side, await getSdBackupStatus("/api/sd-backup/status" + query));
+  } catch (e) {
+    sdBackupData[side] = null;
+    const errorBox = byId("sdBackupError_" + side);
+    errorBox.textContent = "Status nicht verfügbar: " + e.message;
+    errorBox.classList.remove("d-none");
+    byId("sdBackupStatus_" + side).textContent = "Datenträgerstatus konnte nicht geladen werden.";
+    byId("sdBackupSource_" + side).textContent = "nicht verfügbar";
+    byId("sdBackupTarget_" + side).disabled = true;
+    byId("btnSdBackup_" + side).disabled = true;
+  } finally {
+    sdBackupRefreshPending.delete(side);
+  }
+}
+
+function refreshSdBackups() {
+  const sides = clusterInfo?.two_pi ? PI_SIDES : ["self"];
+  byId("sdBackupCol_peer").classList.toggle("d-none", !clusterInfo?.two_pi);
+  return Promise.all(sides.map(refreshSdBackup));
+}
+
+async function startSdBackup(side) {
+  const targetId = byId("sdBackupTarget_" + side).value;
+  const target = (sdBackupData[side]?.targets || []).find(item => item.id === targetId);
+  if (!target || !target.eligible) return;
+  const piName = side === "peer" ? "Partner-Pi" : "dieser Pi";
+  const unmountWarning = target.mounted ? "Eingebundene Partitionen werden vorher ausgehängt. " : "";
+  if (!window.confirm(
+    `Startfähigen Klon für ${piName} erstellen?\n\n` +
+    `${unmountWarning}${target.device} (${target.model}) wird vollständig überschrieben. ` +
+    "Der Pi läuft weiter; Änderungen am System während des Kopierens können den Klon inkonsistent machen."
+  )) return;
+
+  const button = byId("btnSdBackup_" + side);
+  button.disabled = true;
+  try {
+    const query = side === "peer" ? "?target=peer" : "";
+    await apiPost("/api/sd-backup/start" + query, {
+      target_id: targetId,
+      confirmation: targetId
+    });
+    await refreshSdBackup(side);
+  } catch (e) {
+    await refreshSdBackup(side);
+    const errorBox = byId("sdBackupError_" + side);
+    errorBox.textContent = "Backup konnte nicht gestartet werden: " + e.message;
+    errorBox.classList.remove("d-none");
+  }
 }
 
 async function deployPi(side) {
@@ -3016,6 +3172,10 @@ async function init() {
   byId("btnFwDeploy").addEventListener("click", deployFirmware);
   byId("btnPiDeploy_self").addEventListener("click", () => deployPi("self"));
   byId("btnPiDeploy_peer").addEventListener("click", () => deployPi("peer"));
+  byId("btnSdBackup_self").addEventListener("click", () => startSdBackup("self"));
+  byId("btnSdBackup_peer").addEventListener("click", () => startSdBackup("peer"));
+  byId("sdBackupTarget_self").addEventListener("change", () => updateSdBackupButton("self"));
+  byId("sdBackupTarget_peer").addEventListener("change", () => updateSdBackupButton("peer"));
   byId("btnPiReload").addEventListener("click", () => refreshPiUpdate().catch(e => alert("Versionen laden fehlgeschlagen: " + e.message)));
   byId("btnFwReload").addEventListener("click", () => refreshFirmware().catch(e => alert("Firmware laden fehlgeschlagen: " + e.message)));
   byId("btnFwCancel").addEventListener("click", async () => {
@@ -3029,6 +3189,7 @@ async function init() {
       err.textContent = "Versionen konnten nicht geladen werden: " + e.message;
       err.classList.remove("d-none");
     });
+    refreshSdBackups();
     refreshWifi().catch(() => {});
     refreshNames().catch(() => {});
     refreshAccount().catch(() => {});
@@ -3089,6 +3250,9 @@ async function init() {
       });
     }
   }, 30000);
+  setInterval(() => {
+    if (pageIsVisible() && byId("settings").classList.contains("active")) refreshSdBackups();
+  }, 10000);
   byId("tasterList").addEventListener("click", ev => {
     const b = ev.target.closest(".btn-unassign");
     if (b) unassignLane(b.dataset.lane);

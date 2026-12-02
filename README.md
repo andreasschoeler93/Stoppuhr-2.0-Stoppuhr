@@ -1,4 +1,4 @@
-# Stoppuhr – Pi-Software (v0.45.8)
+# Stoppuhr – Pi-Software (v0.46.0)
 
 Webbasierte Wettkampf-Stoppuhr: ESP32-Taster messen die Zeit, der Raspberry Pi sammelt, wertet aus und
 liefert die Ergebnisse an JAuswertung. Die Taster-Firmware liegt im Repository `Taster`.
@@ -65,6 +65,12 @@ oder [Zwei-Pi-Betrieb (Koffer und Bad)](docs/INSTALLATION-ZWEI-PI.md); Hintergr�
 - Bei wiederholten WLAN-Ausfällen am Koffer enthalten Geräte-Logs ab Koffer v0.7.23 Verbindungsabbrüche, Wiederverbindungsversuche, Signalstärke und Funkkanal.
 - Unter Einstellungen → „Ladekoffer: Taster aufwecken“ lässt sich die Slot-Aufweckreihenfolge einstellen (Pi ab v0.41.4, Koffer ab v0.7.21). Die Pinbelegung der aktuellen Koffer-Platine ist fest; das alte Pin-Einstellfeld wird von aktueller Firmware ignoriert.
 - Unter Einstellungen → „Software und Firmware“ stehen im Zwei-Pi-Betrieb beide Pi-Versionen und die Ladekoffer-Firmware nebeneinander. Das Koffer-Update wird wie bei den Pis mit „Übernehmen und neu starten“ gestartet; die Oberfläche meldet, wenn die neue Version läuft oder nicht bestätigt werden kann.
+- Unter **Einstellungen → Software und Firmware** lässt sich für jeden Pi ein startfähiger 1:1-Klon
+  auf eine angeschlossene USB-SD-Karte schreiben. Das passende USB-Ziel muss mindestens so groß wie
+  die Systemkarte sein; die gesamte Zielkarte wird überschrieben, und der Fortschritt wird angezeigt.
+  Während eines Wettkampflaufs ist der Start gesperrt; Updates und Backups blockieren einander. Da
+  der Pi dabei weiterläuft, ist der Klon kein atomarer Snapshot und kann bei gleichzeitigen
+  Systemänderungen inkonsistent sein.
 - Die Oberfläche hat fünf Seiten: **Stoppuhr**, **Tastendrücke**, **Vitaldaten** (inklusive Systemstatus), **Archiv** und **Einstellungen**. JAuswertung-Startkarten werden in den Einstellungen geladen; dort kann die IP des aufrufenden Geräts übernommen werden. Koffer-Temperatur und -Luftfeuchte sind ebenfalls als Verlauf sichtbar.
 - Ab Pi v0.44.5 können im **Archiv** mehrere Wettkämpfe ausgewählt und nach Bestätigung endgültig gelöscht werden; Ergebnisse, Rohdaten und Vitalverläufe dieser Archive gehen dabei verloren. Der laufende Wettkampf bleibt unverändert. Die Löschungen erfolgen einzeln; nicht bestätigte Löschungen werden angezeigt.
 
@@ -241,7 +247,7 @@ cd ~/apps/stoppuhr && git fetch origin --tags && git switch main && git pull --f
 
 ## Projektstatus
 
-Die aktuelle Softwareversion ist `v0.45.7`; die API kennzeichnet den Stand weiterhin als `stable-beta`.
+Die aktuelle Softwareversion ist `v0.46.0`; die API kennzeichnet den Stand weiterhin als `stable-beta`.
 Eine Versionsnummer, automatisierte Tests oder der Zwei-Pi-Failover sind keine Freigabe für einen Wettkampf.
 Vor einem realen Einsatz die [Prüfung vor dem Wettkampf](#prüfung-vor-dem-wettkampf) durchführen und die bekannten
 [Ausfallgrenzen](deploy/zwei-pi/README.md#bekannte-grenzen) berücksichtigen.

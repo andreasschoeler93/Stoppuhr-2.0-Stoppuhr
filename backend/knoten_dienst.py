@@ -16,6 +16,7 @@ import deploy_sync
 import node_info
 import node_names
 import pi_update
+import sd_backup
 import wifi_config
 
 
@@ -43,6 +44,14 @@ class Handler(BaseHTTPRequestHandler):
                                  "current": pi_update.current()})
             except Exception as exc:
                 self._json(500, {"error": str(exc)})
+        elif path == "/sd-backup/status":
+            if not self._from_trusted():
+                self._json(403, {"error": "Nicht erlaubt"})
+                return
+            try:
+                self._json(200, sd_backup.status())
+            except sd_backup.BackupError as exc:
+                self._json(503, {"error": str(exc)})
         else:
             self.send_error(404)
 
@@ -54,7 +63,34 @@ class Handler(BaseHTTPRequestHandler):
         return self.client_address[0] in allowed
 
     def do_POST(self):
-        if self.path.split("?")[0] != "/pi-update":
+        path = self.path.split("?")[0]
+        if path == "/sd-backup/start":
+            if not self._from_trusted():
+                self._json(403, {"error": "Nicht erlaubt"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 4096:
+                    self._json(400, {"error": "Ungueltige Anfrage"})
+                    return
+                payload = json.loads(self.rfile.read(length))
+                if not isinstance(payload, dict):
+                    self._json(400, {"error": "Ungueltige Anfrage"})
+                    return
+                target_id = str(payload.get("target_id") or "")
+                confirmation = str(payload.get("confirmation") or "")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                self._json(400, {"error": "Ungueltige Anfrage"})
+                return
+            try:
+                self._json(202, sd_backup.start(target_id, confirmation))
+            except sd_backup.BackupBusyError as exc:
+                self._json(409, {"error": str(exc)})
+            except sd_backup.BackupError as exc:
+                self._json(409, {"error": str(exc)})
+            return
+
+        if path != "/pi-update":
             self.send_error(404)
             return
         if not self._from_trusted():
@@ -72,12 +108,19 @@ class Handler(BaseHTTPRequestHandler):
         if not pi_update.available():
             self._json(400, {"error": "Kein Git-Checkout"})
             return
+        if not sd_backup.begin_update():
+            self._json(409, {"error": "Ein SD-Backup oder Pi-Update läuft bereits."})
+            return
         try:
+            previous_commit = pi_update._git("rev-parse", "--short", "HEAD")
             pi_update.list_tags(force=True)
             commit = pi_update.switch_to(tag)
         except Exception as exc:
+            sd_backup.end_update()
             self._json(500, {"error": f"Wechsel fehlgeschlagen: {exc}"})
             return
+        if commit == previous_commit:
+            sd_backup.end_update()
         node_info.invalidate_git_cache()
         print(f"Pi-Software auf {tag} ({commit}) gewechselt", flush=True)
         self._json(200, {"ok": True, "tag": tag, "commit": commit})
@@ -159,6 +202,9 @@ def system_loop() -> None:
             current = pi_update._git("rev-parse", "HEAD") if started_commit else None
             if started_commit and current != started_commit:
                 # Neue Version ausgecheckt: Skripte abgleichen und mit dem neuen Code neu starten
+                if sd_backup.is_running():
+                    time.sleep(2)
+                    continue
                 deploy_sync.sync_files()
                 print("Neue Version erkannt, Knoten-Dienst startet neu", flush=True)
                 os._exit(0)

@@ -680,6 +680,59 @@
               </div>
             </div>
 
+            <div class="row g-3 mb-3" id="sdBackupRow">
+              <div class="col-12 col-md-6" id="sdBackupCol_self">
+                <div class="card h-100">
+                  <div class="card-body">
+                    <h2 class="h6 mb-2">SD-Karten-Klon – Dieser Pi</h2>
+                    <div class="small mb-2">Systemkarte: <strong id="sdBackupSource_self">Wird erkannt …</strong></div>
+                    <label class="form-label" for="sdBackupTarget_self">USB-Zielkarte</label>
+                    <select id="sdBackupTarget_self" class="form-select form-select-sm mb-2" disabled>
+                      <option>Datenträger werden erkannt …</option>
+                    </select>
+                    <button class="btn btn-primary btn-sm" id="btnSdBackup_self" disabled>Klon erstellen</button>
+                    <div class="small mt-2" id="sdBackupStatus_self" role="status" aria-live="polite">Status wird geladen …</div>
+                    <div class="progress mt-2 d-none" id="sdBackupProgress_self" role="progressbar"
+                         aria-label="SD-Klon-Fortschritt" aria-valuemin="0" aria-valuemax="100">
+                      <div class="progress-bar progress-bar-striped progress-bar-animated" id="sdBackupProgressBar_self"></div>
+                    </div>
+                    <div class="text-danger small d-none mt-2" id="sdBackupError_self" role="alert"></div>
+                    <div class="form-text">
+                      Erstellt einen startfähigen 1:1-Klon; die ganze Zielkarte wird überschrieben.
+                      Der Pi läuft weiter, daher können gleichzeitige Systemänderungen den Klon
+                      inkonsistent und möglicherweise nicht startfähig machen. Die Dauer hängt von
+                      Kartengröße und USB-Leser ab.
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="col-12 col-md-6 d-none" id="sdBackupCol_peer">
+                <div class="card h-100">
+                  <div class="card-body">
+                    <h2 class="h6 mb-2">SD-Karten-Klon – Partner-Pi</h2>
+                    <div class="small mb-2">Systemkarte: <strong id="sdBackupSource_peer">Wird erkannt …</strong></div>
+                    <label class="form-label" for="sdBackupTarget_peer">USB-Zielkarte</label>
+                    <select id="sdBackupTarget_peer" class="form-select form-select-sm mb-2" disabled>
+                      <option>Datenträger werden erkannt …</option>
+                    </select>
+                    <button class="btn btn-primary btn-sm" id="btnSdBackup_peer" disabled>Klon erstellen</button>
+                    <div class="small mt-2" id="sdBackupStatus_peer" role="status" aria-live="polite">Status wird geladen …</div>
+                    <div class="progress mt-2 d-none" id="sdBackupProgress_peer" role="progressbar"
+                         aria-label="SD-Klon-Fortschritt" aria-valuemin="0" aria-valuemax="100">
+                      <div class="progress-bar progress-bar-striped progress-bar-animated" id="sdBackupProgressBar_peer"></div>
+                    </div>
+                    <div class="text-danger small d-none mt-2" id="sdBackupError_peer" role="alert"></div>
+                    <div class="form-text">
+                      Erstellt einen startfähigen 1:1-Klon; die ganze Zielkarte wird überschrieben.
+                      Der Pi läuft weiter, daher können gleichzeitige Systemänderungen den Klon
+                      inkonsistent und möglicherweise nicht startfähig machen. Die Dauer hängt von
+                      Kartengröße und USB-Leser ab.
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div class="card mb-3" id="firmwareCard">
         <div class="card-body">
           <h2 class="h6 mb-2">Taster-Firmware</h2>

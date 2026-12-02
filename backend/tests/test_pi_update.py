@@ -16,6 +16,10 @@ class PiUpdateTests(unittest.TestCase):
             patch.object(pi_update, "available", return_value=True),
             patch.object(pi_update, "switch_to", return_value="abc1234"),
             patch.object(stopwatch.threading, "Timer"),
+            patch.object(
+                stopwatch, "_local_sd_backup_call",
+                return_value=({"job": {"state": "idle"}}, 200),
+            ),
         ]
         self.mocks = [p.start() for p in patches]
         for p in patches:
@@ -39,6 +43,20 @@ class PiUpdateTests(unittest.TestCase):
         self.state["triggers_per_run"] = {"1": {"starter": {"ts": 1}}}
         self.state["current_run"] = 1
         self.assertEqual(self._deploy(confirm="UPDATE").status_code, 409)
+        self.mocks[2].assert_not_called()
+
+    def test_deploy_is_blocked_while_sd_backup_is_running(self):
+        self.mocks[4].return_value = ({"job": {"state": "running"}}, 200)
+        resp = self._deploy()
+        self.assertEqual(resp.status_code, 409)
+        self.assertIn("SD-Karten-Backup", resp.json["error"])
+        self.mocks[2].assert_not_called()
+
+    def test_deploy_is_blocked_while_another_pi_update_is_reserved(self):
+        self.mocks[4].return_value = ({"job": {"state": "idle"}, "update_in_progress": True}, 200)
+        resp = self._deploy()
+        self.assertEqual(resp.status_code, 409)
+        self.assertIn("Pi-Update läuft bereits", resp.json["error"])
         self.mocks[2].assert_not_called()
 
     def test_locked_after_competition_start_without_confirmation(self):

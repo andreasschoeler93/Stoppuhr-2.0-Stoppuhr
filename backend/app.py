@@ -18,6 +18,7 @@ import struct
 import threading
 import time
 import unicodedata
+import urllib.error
 import urllib.request
 import uuid
 from collections import defaultdict, deque
@@ -61,7 +62,7 @@ from werkzeug.exceptions import HTTPException
 from xml_writer import create_xml_heats
 
 
-APP_VERSION: Final[str] = "0.45.9"
+APP_VERSION: Final[str] = "0.46.0"
 DEFAULT_PORT: Final[int] = 1999  # Since JAuswertung expected this port
 EXIT_ERROR: Final[int] = 1
 STATE_KEY: Final[str] = "STATE"
@@ -2934,6 +2935,75 @@ def api_ota_status():
     return jsonify({"ok": True})
 
 
+def _local_sd_backup_call(
+    path: str, payload: Optional[dict[str, Any]] = None
+) -> tuple[dict[str, Any], int]:
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    outbound = urllib.request.Request(
+        f"http://127.0.0.1:{node_info.NODE_PORT}{path}",
+        data=body,
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(outbound, timeout=10) as response:
+            data = json.loads(response.read().decode("utf-8"))
+            return data, response.status
+    except urllib.error.HTTPError as exc:
+        try:
+            data = json.loads(exc.read().decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            data = {"error": f"SD-Backup-Dienst antwortete mit HTTP {exc.code}."}
+        return data, exc.code
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return {"error": f"SD-Backup-Dienst nicht erreichbar: {exc}"}, 503
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        return {"error": f"Ungültige Antwort des SD-Backup-Dienstes: {exc}"}, 502
+
+
+@app.get("/api/sd-backup/status")
+def api_sd_backup_status() -> ResponseReturnValue:
+    if request.args.get("target") == "peer":
+        try:
+            return jsonify(node_info.peer_call("/sd-backup/status", timeout=10))
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 503
+    data, status_code = _local_sd_backup_call("/sd-backup/status")
+    return jsonify(data), status_code
+
+
+@app.post("/api/sd-backup/start")
+def api_sd_backup_start() -> ResponseReturnValue:
+    if _run_in_progress(load_state()):
+        return jsonify({
+            "ok": False,
+            "error": "Während eines laufenden Laufs kann kein SD-Backup starten.",
+        }), 409
+    payload = request.get_json(silent=True)
+    if payload is None:
+        if request.content_length:
+            return jsonify({"ok": False, "error": "Ungültige Anfrage."}), 400
+        payload = {}
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "Ungültige Anfrage."}), 400
+    target_id = str(payload.get("target_id") or "")
+    confirmation = str(payload.get("confirmation") or "")
+    if request.args.get("target") == "peer":
+        try:
+            data = node_info.peer_call(
+                "/sd-backup/start",
+                {"target_id": target_id, "confirmation": confirmation},
+                timeout=10,
+            )
+        except RuntimeError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 503
+        return jsonify(data), 202
+    data, status_code = _local_sd_backup_call(
+        "/sd-backup/start",
+        {"target_id": target_id, "confirmation": confirmation},
+    )
+    return jsonify(data), status_code
+
+
 @app.get("/api/pi-update/releases")
 def api_pi_update_releases():
     """Verfuegbare Software-Versionen (Git-Tags) dieses Pi oder (target=peer) des Partner-Pi."""
@@ -2979,6 +3049,17 @@ def api_pi_update_deploy():
         return jsonify({"ok": False, "error": "Ein Lauf laeuft gerade"}), 409
     if _competition_started(st) and str(body.get("confirm", "")) != OTA_CONFIRM_TEXT:
         return jsonify({"ok": False, "error": "locked", "confirm_text": OTA_CONFIRM_TEXT}), 409
+    if not peer:
+        backup_status, backup_http = _local_sd_backup_call("/sd-backup/status")
+        if backup_http != 200:
+            return jsonify({
+                "ok": False,
+                "error": backup_status.get("error", "Backup-Status kann nicht sicher geprüft werden."),
+            }), 503
+        if backup_status.get("job", {}).get("state") == "running":
+            return jsonify({"ok": False, "error": "Während eines SD-Karten-Backups ist ein Pi-Update gesperrt."}), 409
+        if backup_status.get("update_in_progress"):
+            return jsonify({"ok": False, "error": "Ein Pi-Update läuft bereits."}), 409
     if peer:
         try:
             result = node_info.peer_call("/pi-update", {"tag": tag}, timeout=300)
