@@ -478,24 +478,27 @@ function vitalsStatusHtml() {
     const state = t.battery_calibration || {};
     const cycles = Math.min(2, Number(state.cycles_completed) || 0);
     const disabled = !t.online || t.battery_shutdown_mv === 0 || t.vbat == null;
-    const button = (action, label, cls, isDisabled = false) =>
-      `<button type="button" class="btn btn-sm ${cls} btn-battery-calibration" data-battery-calibration-action="${action}" data-mac="${escapeHtml(t.mac)}" data-letter="${escapeHtml(t.letter || "?")}"${isDisabled ? " disabled" : ""}>${label}</button>`;
+    const button = (action, label, title, cls, isDisabled = false) =>
+      `<button type="button" class="btn btn-sm px-1 py-0 ${cls} btn-battery-calibration" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}" data-battery-calibration-action="${action}" data-mac="${escapeHtml(t.mac)}" data-letter="${escapeHtml(t.letter || "?")}"${isDisabled ? " disabled" : ""}>${label}</button>`;
     if (state.active) {
       const progress = state.near_cutoff
-        ? "Abschaltspannung erkannt; nach Neustart wird gespeichert"
-        : t.online ? "Referenzlauf läuft" : "Taster offline; Zyklus wird geprüft";
-      return `<div>${progress}</div>${button("cancel", "Abbrechen", "btn-outline-secondary")}`;
+        ? ["Neustart", "Abschaltspannung erkannt; Referenz wird nach dem Neustart gespeichert"]
+        : t.online ? ["Läuft", "Akku-Referenzlauf läuft"] : ["Prüft", "Taster offline; Referenzzyklus wird geprüft"];
+      return `<span class="d-inline-flex align-items-center gap-1"><span class="small" title="${escapeHtml(progress[1])}">${progress[0]}</span>${button("cancel", "Stop", "Akku-Referenz abbrechen", "btn-outline-secondary")}</span>`;
     }
 
-    let message = `${cycles}/2 Referenzzyklen`;
+    let warning = "";
     if (state.last_result === "interrupted" || state.last_result === "incomplete") {
-      message += '<div class="small text-warning">Letzter Referenzlauf unvollständig</div>';
+      warning = '<span class="text-warning fw-bold" role="img" aria-label="Letzter Referenzlauf unvollständig" title="Letzter Referenzlauf unvollständig">!</span>';
     } else if (state.last_result === "cutoff_changed") {
-      message += '<div class="small text-warning">Abschaltspannung geändert; neu starten</div>';
+      warning = '<span class="text-warning fw-bold" role="img" aria-label="Abschaltspannung geändert; Referenz neu starten" title="Abschaltspannung geändert; Referenz neu starten">!</span>';
     }
-    const startLabel = cycles === 0 ? "Starten" : cycles < 2 ? "Weiteren Zyklus starten" : "Zyklus erneuern";
-    return `<div>${message}</div>${button("start", startLabel, "btn-outline-primary", disabled)}${
-      cycles ? ` ${button("reset", "Zurücksetzen", "btn-outline-secondary")}` : ""}`;
+    const startLabel = cycles === 0 ? "Start" : cycles < 2 ? "Weiter" : "Neu";
+    const startTitle = cycles === 0 ? "Akku-Referenz starten"
+      : cycles < 2 ? "Zweiten Referenzzyklus starten"
+        : "Neuen Referenzzyklus starten; nach Abschluss wird die älteste Messung ersetzt";
+    return `<span class="d-inline-flex align-items-center gap-1"><span class="small" aria-label="${cycles} von 2 gültigen Messungen" title="${cycles} von 2 gültigen Messungen">${cycles}/2</span>${warning}${button("start", startLabel, startTitle, "btn-outline-primary", disabled)}${
+      cycles ? button("reset", "Reset", "Gelernte Akku-Referenz zurücksetzen", "btn-outline-secondary") : ""}</span>`;
   };
   const remaining = t => {
     if (!t.online) return "–";

@@ -72,22 +72,41 @@ test("vitals status shows estimated time to shutdown when a trend is available",
   assert.ok(row);
   assert.ok(calibrationRow);
   assert.ok(row.includes("2 h 5 min"));
-  assert.ok(calibrationRow.includes("1/2 Referenzzyklen"));
+  assert.ok(calibrationRow.includes("1/2"));
   assert.ok(row.includes(">aus</td>"));
   assert.ok(row.includes(">-</td>"));
   assert.ok(row.includes(">–</td>"));
   assert.match(html, /aus bis zu zwei manuell gestarteten Referenzzyklen/);
 });
 
-test("vitals status explains when a reference cycle is waiting for restart", () => {
+test("vitals status keeps completed reference cycles compact and labeled", () => {
+  const { context } = loadApp();
+  vm.runInContext(`vitalsData = { tasters: [{
+    letter: "A", mac: "AA", online: true, vbat: 4.1, battery_shutdown_mv: 3300,
+    battery_calibration: { cycles_completed: 2, last_result: "completed" }
+  }] }`, context);
+  const html = vm.runInContext("vitalsStatusHtml()", context);
+  const calibrationRow = html.split("<tr>").slice(1).map(item => item.split("</tr>")[0])
+    .find(item => item.includes("Akku-Referenz"));
+  assert.ok(calibrationRow);
+  assert.match(calibrationRow, />2\/2</);
+  assert.match(calibrationRow, />Neu<\/button>/);
+  assert.match(calibrationRow, />Reset<\/button>/);
+  assert.match(calibrationRow, /älteste Messung wird ersetzt/);
+  assert.doesNotMatch(calibrationRow.replace(/<[^>]+>/g, ""), /Referenzzyklen|Zyklus erneuern|Zurücksetzen/);
+});
+
+test("vitals status explains compactly when a reference cycle is waiting for restart", () => {
   const { context } = loadApp();
   vm.runInContext(`vitalsData = { tasters: [{
     letter: "A", mac: "AA", online: false, battery_shutdown_mv: 3300,
     battery_calibration: { cycles_completed: 1, active: true, near_cutoff: true }
   }] }`, context);
   const html = vm.runInContext("vitalsStatusHtml()", context);
-  assert.match(html, /Abschaltspannung erkannt; nach Neustart wird gespeichert/);
+  assert.match(html, />Neustart</);
+  assert.match(html, /Abschaltspannung erkannt; Referenz wird nach dem Neustart gespeichert/);
   assert.match(html, /data-battery-calibration-action="cancel"/);
+  assert.match(html, /aria-label="Akku-Referenz abbrechen"/);
 });
 
 test("lane vitals show only individually flagged values and the actual battery warning value", () => {
