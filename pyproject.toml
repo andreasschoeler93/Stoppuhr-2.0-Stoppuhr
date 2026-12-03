@@ -9,10 +9,13 @@ dependencies = [
     "ty==1.1.0",
 ]
 
-[project.optional-dependencies]
+[dependency-groups]
 dev = [
     "pre-commit==4.7.0",
     "ruff==0.17.6",
+    "ty==1.1.0",
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
 ]
 
 [tool.pytest]
@@ -40,12 +43,6 @@ lines-after-imports = 2
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
-
-[dependency-groups]
-dev = [
-    "pytest>=9.2.0",
-    "pytest-cov>=7.1.0",
-]
 
 [tool.setuptools.packages.find]
 where = ["."]

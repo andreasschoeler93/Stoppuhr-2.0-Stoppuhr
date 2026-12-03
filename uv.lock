@@ -86,33 +86,30 @@ dependencies = [
     { name = "ty" },
 ]
 
-[package.optional-dependencies]
-dev = [
-    { name = "pre-commit" },
-    { name = "ruff" },
-]
-
 [package.dev-dependencies]
 dev = [
+    { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "ruff" },
+    { name = "ty" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "flask", specifier = "==3.1.3" },
-    { name = "pre-commit", marker = "extra == 'dev'", specifier = "==4.7.0" },
     { name = "psutil", specifier = "==7.2.2" },
     { name = "redis", specifier = "==8.2.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = "==0.17.6" },
     { name = "ty", specifier = "==1.1.0" },
 ]
-provides-extras = ["dev"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "pytest", specifier = ">=9.2.0" },
-    { name = "pytest-cov", specifier = ">=7.1.0" },
+    { name = "pre-commit", specifier = "==4.7.0" },
+    { name = "pytest", specifier = "==9.2.0" },
+    { name = "pytest-cov", specifier = "==7.1.0" },
+    { name = "ruff", specifier = "==0.17.6" },
+    { name = "ty", specifier = "==1.1.0" },
 ]
 
 [[package]]
