@@ -97,7 +97,7 @@ test("vitals status keeps completed reference cycles compact and labeled", () =>
   const actionsPosition = calibrationRow.indexOf('<span class="d-inline-flex align-items-center gap-1">', countPosition + 1);
   assert.ok(actionsPosition > countPosition);
   assert.ok(actionsPosition < calibrationRow.indexOf(">Neu</button>"));
-  assert.match(calibrationRow, /älteste Messung wird ersetzt/);
+  assert.match(calibrationRow, /nach Abschluss wird die älteste Messung ersetzt/);
   assert.doesNotMatch(calibrationRow.replace(/<[^>]+>/g, ""), /Referenzzyklen|Zyklus erneuern|Zurücksetzen/);
 });
 
@@ -176,6 +176,46 @@ test("Info Taster assignment is visible and can be removed", () => {
   assert.match(elements.infoDrop.innerHTML, /Taster I/);
   assert.match(cards[0].innerHTML, /INFO \(aktiv\)/);
   assert.match(cards[0].innerHTML, /data-lane="info"/);
+});
+
+test("mobile assignment offers only free tasters and labels offline ones", () => {
+  const { context } = loadApp();
+  vm.runInContext(`maxLane = 2; laneAssignments = {
+    1: { active: "A", pending: null }, 2: { active: null, pending: "C" }
+  };
+  buttons = [
+    { id: "A", mac: "A", letter: "A", role: "bahn", lane: "1", online: true },
+    { id: "B", mac: "B", letter: "B", role: "none", online: true },
+    { id: "C", mac: "C", letter: "C", role: "none", pending_lane: "2", online: true },
+    { id: "D", mac: "D", letter: "D", role: "none", online: false }
+  ];`, context);
+  const html = vm.runInContext('mobileTasterChoice("starter", "kein Starter")', context);
+  assert.match(html, /aria-label="Taster für Starter auswählen"/);
+  assert.match(html, /value="B">Taster B<\/option>/);
+  assert.match(html, /value="D">Taster D \(offline\)<\/option>/);
+  assert.doesNotMatch(html, /value="A"|value="C"/);
+});
+
+test("mobile assignment uses guarded server operation and reports failures", async () => {
+  const { context } = loadApp();
+  context.testSelect = { value: "B", dataset: { lane: "2" }, disabled: false };
+  vm.runInContext(`buttons = [{ id: "B", mac: "B", role: "none" }];
+    apiPost = async (path, body) => { globalThis.posted = { path, body }; };
+    loadButtons = async () => {};`, context);
+  await vm.runInContext("assignMobileTaster(testSelect)", context);
+  assert.equal(context.posted.path, "/api/assign");
+  assert.equal(context.posted.body.mac, "B");
+  assert.equal(context.posted.body.lane, 2);
+  assert.equal(context.posted.body.only_if_free, true);
+  assert.equal(context.testSelect.disabled, false);
+  assert.equal(context.testSelect.value, "");
+  context.testSelect.value = "B";
+  context.alert = message => { context.errorMessage = message; };
+  vm.runInContext('apiPost = async () => { throw new Error("nicht mehr frei"); };', context);
+  await vm.runInContext("assignMobileTaster(testSelect)", context);
+  assert.match(context.errorMessage, /nicht mehr frei/);
+  assert.equal(context.testSelect.disabled, false);
+  assert.equal(context.testSelect.value, "");
 });
 
 test("lane row stays compact unless a value exceeds a limit", () => {

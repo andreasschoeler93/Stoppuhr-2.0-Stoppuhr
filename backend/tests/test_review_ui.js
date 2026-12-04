@@ -30,6 +30,7 @@ function setup() {
   const elements = {
     unresolvedLaneAlerts: element(), unresolvedFinishAlerts: element(), deferredPressNotice: element(),
     pressReviewBadge: element(), pressReviewSummary: element(),
+    parkedPressSection: element(), parkedPressSummary: element(), parkedPresses: element(),
   };
   const document = {
     createElement: element,
@@ -37,7 +38,7 @@ function setup() {
     addEventListener() {},
   };
   const context = vm.createContext({
-    document, confirm: () => true, alert() {}, localStorage: { getItem: () => null },
+    document, confirm: () => true, prompt: () => "", alert() {}, localStorage: { getItem: () => null },
   });
   const source = fs.readFileSync(path.join(__dirname, "..", "static", "app.js"), "utf8");
   vm.runInContext(source, context);
@@ -110,17 +111,48 @@ test("manual lane choices show durations and survive unchanged polling", async (
   assert.equal(context.posted.body.lane, "1");
 });
 
-test("unvalued lane decision requires a reason", async () => {
+test("unvalued lane decision allows an empty reason", async () => {
   const { elements, context } = setup();
   context.testPresses = [{ id: "p", mac: "L1", ts: 15000, reason: "role_changed", candidates: [] }];
   vm.runInContext("renderUnresolvedLanes(testPresses)", context);
   const row = elements.unresolvedLaneAlerts.children[2];
   await row.children[4].handlers.click();
-  assert.equal(context.posted, undefined);
+  assert.equal(context.posted.body.action, "park");
+  assert.equal(context.posted.body.note, "");
   row.children[2].value = "Kampfrichterprotokoll";
   await row.children[4].handlers.click();
   assert.equal(context.posted.body.action, "park");
   assert.equal(context.posted.body.run_key, null);
+});
+
+test("finish can be parked without a reason", async () => {
+  const { elements, context } = setup();
+  context.testPresses = [{ id: "p", mac: "FIN", ts: 15000, candidates: [] }];
+  vm.runInContext("renderUnresolvedFinish(testPresses)", context);
+  await elements.unresolvedFinishAlerts.children[2].children[5].handlers.click();
+  assert.equal(context.posted.body.action, "park");
+  assert.equal(context.posted.body.note, "");
+  const row = elements.unresolvedFinishAlerts.children[2];
+  row.children[2].value = "Noch prüfen";
+  context.testPresses[0].ts = 16000;
+  vm.runInContext("renderUnresolvedFinish(testPresses)", context);
+  assert.equal(elements.unresolvedFinishAlerts.children[2].children[2].value, "Noch prüfen");
+});
+
+test("parked presses stay accessible without adding to the open count", async () => {
+  const { elements, context } = setup();
+  context.lanes = [{ id: "l", mac: "L1", ts: 15000, original_lane: "1", note: "", park_token: "lane" }];
+  context.finishes = [{ id: "f", mac: "FIN", ts: 18000, note: "Prüfen", park_token: "finish" }];
+  vm.runInContext("renderParkedPresses(lanes, finishes); renderPressReviewOverview(0, 0, 0)", context);
+  assert.equal(elements.parkedPressSection.classList.contains("d-none"), false);
+  assert.equal(elements.parkedPressSummary.textContent, "Unbewertet dokumentiert (2)");
+  assert.equal(elements.pressReviewBadge.classList.contains("d-none"), true);
+  assert.match(elements.parkedPresses.children[0].children[0].textContent, /Bahn 1.*Begründung: keine/);
+  assert.match(elements.parkedPresses.children[1].children[0].textContent, /Zieleinlauf.*Prüfen/);
+  await elements.parkedPresses.children[1].children[1].handlers.click();
+  assert.equal(context.posted.path, "/api/press-review/reopen");
+  assert.equal(context.posted.body.kind, "finish");
+  assert.equal(context.posted.body.park_token, "finish");
 });
 
 test("review explains lane and surrounding starts without claiming a run", () => {
@@ -168,7 +200,7 @@ test("finish duplicate is available only for identical recorded events", async (
   vm.runInContext("renderUnresolvedFinish(testPresses)", context);
   const row = elements.unresolvedFinishAlerts.children[2];
   const select = row.children[1];
-  const duplicate = row.children[3];
+  const duplicate = row.children[4];
   assert.equal(duplicate.disabled, true);
   select.value = "5";
   select.handlers.change();

@@ -5,6 +5,7 @@ Jede Version ist als Git-Tag `vX.Y.Z` markiert und kann in der Weboberfläche un
 
 | Version | Datum | Änderung |
 |---|---|---|
+| v0.46.3 | 2026-12-04 | Tastendrücke ohne Begründung unbewertet dokumentieren und während des Wettkampfs erneut öffnen; frühere Dokumentationen bleiben erhalten. Auf Touchgeräten freie Taster per Auswahl zu leeren Rollen oder Bahnen zuordnen. |
 | v0.46.2 | 2026-12-02 | Vitaldaten: Akku-Referenzzähler über den Aktionen anordnen, damit die Taster-Spalten schmaler bleiben. |
 | v0.46.1 | 2026-12-02 | Vitaldaten: Akku-Referenz kompakter anzeigen, inklusive kurzer Aktionen für Start, weiteren Zyklus, Erneuerung und Zurücksetzen. |
 | v0.46.0 | 2026-12-02 | Einstellungen: Für jeden Pi einen startfähigen SD-Karten-Klon auf eine angeschlossene USB-Zielkarte erstellen, inklusive Datenträgerprüfung und Fortschritt. Die Zielkarte wird vollständig überschrieben; Pi-Updates und Backups sind während des jeweils anderen Vorgangs gesperrt. |

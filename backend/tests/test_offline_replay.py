@@ -518,11 +518,15 @@ class OfflineReplayTests(unittest.TestCase):
             "lane": None,
             "note": "Fehlausloesung",
         }
-        self.assertEqual(
-            self.client.post("/api/lane-review/resolve", json={**body, "note": ""}).status_code, 400
-        )
+        response = self.client.post("/api/lane-review/resolve", json={**body, "note": ""})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.state["reviewed_lane_presses"][0]["note"], "")
+        self.state["unresolved_lane_presses"] = [
+            {"id": "p2", "mac": "L2", "ts": 18_001, "reason": "role_changed"}
+        ]
+        body["id"] = "p2"
         self.assertEqual(self.client.post("/api/lane-review/resolve", json=body).status_code, 200)
-        self.assertEqual(self.state["reviewed_lane_presses"][0]["ts"], 18_000)
+        self.assertEqual(self.state["reviewed_lane_presses"][1]["note"], "Fehlausloesung")
         self.assertEqual(self.state["unresolved_lane_presses"], [])
 
     def test_operator_can_park_finish_with_reason_and_archive_raw_data(self):
@@ -530,17 +534,103 @@ class OfflineReplayTests(unittest.TestCase):
             {"id": "p", "mac": "FIN", "ts": 15_000, "trigger_id": "boot:finish"}
         ]
         body = {"id": "p", "action": "park", "run_key": None, "note": "Fehlausloesung"}
-        self.assertEqual(
-            self.client.post("/api/finish/resolve", json={**body, "note": ""}).status_code, 400
-        )
+        response = self.client.post("/api/finish/resolve", json={**body, "note": ""})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.state["finish_resolution_receipts"]["p"]["note"], "")
+        self.state["unresolved_finish_presses"] = [
+            {"id": "p2", "mac": "FIN", "ts": 15_001, "trigger_id": "boot:finish-2"}
+        ]
+        body["id"] = "p2"
         self.assertEqual(self.client.post("/api/finish/resolve", json=body).status_code, 200)
         self.assertEqual(self.client.post("/api/finish/resolve", json=body).status_code, 200)
-        self.assertEqual(self.state["finish_resolution_receipts"]["p"]["ts"], 15_000)
+        self.assertEqual(self.state["finish_resolution_receipts"]["p2"]["note"], "Fehlausloesung")
         retry = self.client.post(
             "/api/triggers", json={"mac": "FIN", "ts": 15_000, "trigger_id": "boot:finish"}
         )
         self.assertEqual(retry.status_code, 200)
         self.assertFalse(self.state.get("finish_per_run"))
+
+    def test_parked_lane_can_be_reopened_and_assigned_without_losing_history(self):
+        self.state["triggers_per_run"] = {"5": {"starter": {"ts": 10_000, "mac": "AA"}}}
+        event = {"id": "p", "mac": "L2", "ts": 18_000, "trigger_id": "boot:lane",
+                 "reason": "role_changed", "original_lane": "2"}
+        self.state["unresolved_lane_presses"] = [event]
+        park = {"id": "p", "action": "park", "run_key": None, "lane": None}
+        self.assertEqual(self.client.post("/api/lane-review/resolve", json=park).status_code, 200)
+        status = self.client.get("/api/run-status").json
+        self.assertFalse(status["unresolved_lane_presses"])
+        parked = status["parked_lane_presses"][0]
+        reopen = {"kind": "lane", "id": "p", "park_token": parked["park_token"]}
+        self.assertEqual(self.client.post("/api/press-review/reopen", json=reopen).status_code, 200)
+        self.assertEqual(self.client.post("/api/press-review/reopen", json=reopen).status_code, 200)
+        restored = self.state["unresolved_lane_presses"][0]
+        self.assertEqual(restored["trigger_id"], event["trigger_id"])
+        self.assertEqual(restored["review_history"][0]["note"], "")
+        self.assertEqual(self.client.post("/api/triggers", json={
+            "mac": event["mac"], "ts": event["ts"], "trigger_id": event["trigger_id"],
+        }).json["id"], "p")
+        assign = {"id": "p", "action": "assign", "run_key": "5", "lane": "2", "note": "Geprüft"}
+        response = self.client.post("/api/lane-review/resolve", json={**assign, "note": ""})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.client.post("/api/lane-review/resolve", json=assign).status_code, 200)
+        history = self.state["reviewed_lane_presses"][0]["review_history"]
+        self.assertEqual(history[0]["action"], "park")
+        self.assertEqual(self.lane_time(5, "2"), 8_000)
+        self.assertEqual(self.client.post("/api/press-review/reopen", json=reopen).status_code, 409)
+
+    def test_parked_finish_can_be_reopened_and_assigned(self):
+        self.state["triggers_per_run"] = {"5": {"starter": {"ts": 10_000, "mac": "AA"}}}
+        self.state["unresolved_finish_presses"] = [
+            {"id": "p", "mac": "FIN", "ts": 15_000, "trigger_id": "boot:finish"}
+        ]
+        park = {"id": "p", "action": "park", "run_key": None, "note": "Später prüfen"}
+        self.assertEqual(self.client.post("/api/finish/resolve", json=park).status_code, 200)
+        parked = self.client.get("/api/run-status").json["parked_finish_presses"][0]
+        reopen = {"kind": "finish", "id": "p", "park_token": parked["park_token"]}
+        self.assertEqual(self.client.post("/api/press-review/reopen", json=reopen).status_code, 200)
+        self.assertEqual(self.client.post("/api/press-review/reopen", json=reopen).status_code, 200)
+        self.assertEqual(self.client.post("/api/finish/resolve", json={
+            "id": "p", "action": "assign", "run_key": "5",
+        }).status_code, 200)
+        self.assertEqual(self.state["finish_per_run"]["5"][0]["ts"], 15_000)
+        self.assertEqual(self.state["finish_resolution_receipts"]["p"]["review_history"][0]["note"],
+                         "Später prüfen")
+
+    def test_reopening_legacy_finish_preserves_data_if_save_fails(self):
+        self.state["finish_resolution_receipts"] = {
+            "p": {"action": "park", "run_key": None, "index": None,
+                  "mac": "FIN", "ts": 15_000, "trigger_id": "boot:finish", "note": "alt"}
+        }
+        reopen = {"kind": "finish", "id": "p", "park_token": None}
+        with patch.object(stopwatch, "save_state", side_effect=RuntimeError("storage unavailable")):
+            response = self.client.post("/api/press-review/reopen", json=reopen)
+            self.assertEqual(response.status_code, 500)
+        self.assertIn("p", self.state["finish_resolution_receipts"])
+        self.assertFalse(self.state.get("unresolved_finish_presses"))
+        self.assertEqual(self.client.post("/api/press-review/reopen", json=reopen).status_code, 200)
+        restored = self.state["unresolved_finish_presses"][0]
+        self.assertEqual(restored["trigger_id"], "boot:finish")
+        self.assertEqual(restored["review_history"][0]["note"], "alt")
+
+    def test_reopening_legacy_parked_press_is_safe_and_capacity_checked(self):
+        self.state["reviewed_lane_presses"] = [
+            {"id": "p", "mac": "L2", "ts": 18_000, "reason": "role_changed",
+             "action": "park", "run_key": None, "lane": None, "note": "alt", "reviewed_ts": 20_000}
+        ]
+        self.state["unresolved_lane_presses"] = [
+            {"id": str(i)} for i in range(stopwatch.DEFERRED_MAX_COUNT)
+        ]
+        reopen = {"kind": "lane", "id": "p", "park_token": None}
+        self.assertEqual(self.client.post("/api/press-review/reopen", json=reopen).status_code, 409)
+        self.assertEqual(len(self.state["reviewed_lane_presses"]), 1)
+        self.state["unresolved_lane_presses"] = []
+        self.assertEqual(self.client.post("/api/press-review/reopen", json=reopen).status_code, 200)
+        history = self.state["unresolved_lane_presses"][0]["review_history"]
+        self.assertEqual(history[0]["note"], "alt")
+        self.assertEqual(self.client.post("/api/lane-review/resolve", json={
+            "id": "p", "action": "park", "run_key": None, "lane": None, "note": "",
+        }).status_code, 200)
+        self.assertEqual(self.client.post("/api/press-review/reopen", json=reopen).status_code, 409)
 
     def test_operator_can_recover_finish_press_and_complete_combo_run(self):
         self.state["settings"]["starter_is_finish"] = "1"

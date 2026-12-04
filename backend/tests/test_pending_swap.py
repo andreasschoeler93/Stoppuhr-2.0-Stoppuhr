@@ -42,6 +42,29 @@ class PendingSwapTests(unittest.TestCase):
         self.assertNotIn("pending", resp.json)
         self.assertEqual(self.state["assignments"]["mapping"]["2"], "B")
 
+    def test_mobile_assignment_requires_a_registered_free_taster_and_free_role(self):
+        self.state["tasters"] = [{"mac": "A"}, {"mac": "B"}, {"mac": "C"}]
+        self.state["assignments"]["pending"] = {"3": "C"}
+        cases = [
+            {"mac": "B", "lane": 1},
+            {"mac": "A", "lane": 2},
+            {"mac": "C", "lane": 2},
+            {"mac": "B", "lane": 3},
+            {"mac": "missing", "lane": 2},
+        ]
+        before = copy.deepcopy(self.state["assignments"])
+        for case in cases:
+            with self.subTest(case=case):
+                response = self.client.post("/api/assign", json={**case, "only_if_free": True})
+                self.assertEqual(response.status_code, 409)
+                self.assertEqual(self.state["assignments"], before)
+        response = self.client.post("/api/assign", json={
+            "mac": "B", "lane": 2, "only_if_free": True,
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.state["assignments"]["mapping"], {"1": "A", "2": "B"})
+        self.assertEqual(self.state["assignments"]["pending"], {"3": "C"})
+
     def test_taster_display_formats_names_given_name_first(self):
         card = self.state["startcards_per_run"]["1"][0]
         card["Name"] = "Mustermann Max"

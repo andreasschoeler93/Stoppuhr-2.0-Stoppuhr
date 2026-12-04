@@ -2041,6 +2041,47 @@ function laneArg(lane) {
   return /^\d+$/.test(String(lane)) ? Number(lane) : String(lane);
 }
 
+function mobileTasterChoice(lane, desktopHint) {
+  const available = buttons.filter(btn => btn.mac && btn.role === "none" && !btn.pending_lane);
+  const label = lane === "starter" ? "Starter" : lane === "ziel" ? "Zieleinlauf"
+    : lane === "info" ? "Info" : `Bahn ${lane}`;
+  const options = available.map(btn =>
+    `<option value="${escapeHtml(btn.id)}">Taster ${escapeHtml(btn.letter || "?")}${btn.online ? "" : " (offline)"}</option>`
+  ).join("");
+  return `<span class="desktop-assignment-hint text-muted small">${escapeHtml(desktopHint)}</span>` +
+    `<select class="mobile-taster-select form-select form-select-sm" data-lane="${escapeHtml(String(lane))}" aria-label="Taster für ${escapeHtml(label)} auswählen"${available.length ? "" : " disabled"}>` +
+    `<option value="">${available.length ? "Taster auswählen" : "Kein freier Taster"}</option>${options}</select>`;
+}
+
+let mobileAssignmentInFlight = false;
+async function assignMobileTaster(select) {
+  const btn = findButtonById(select.value);
+  if (!btn || !btn.mac || mobileAssignmentInFlight) {
+    select.value = "";
+    alert("Taster nicht verfügbar oder eine Zuordnung läuft bereits.");
+    return;
+  }
+  mobileAssignmentInFlight = true;
+  select.disabled = true;
+  try {
+    await apiPost("/api/assign", {
+      mac: btn.mac, lane: laneArg(select.dataset.lane), only_if_free: true,
+    });
+    await loadButtons();
+  } catch (e) {
+    alert("Zuordnung speichern fehlgeschlagen: " + e.message);
+  } finally {
+    select.value = "";
+    select.disabled = false;
+    mobileAssignmentInFlight = false;
+  }
+}
+
+document.addEventListener("change", ev => {
+  const select = ev.target.closest(".mobile-taster-select");
+  if (select && select.value) assignMobileTaster(select);
+});
+
 async function swapNow(lane, mac) {
   try {
     await apiPost("/api/assign", { mac, lane: laneArg(lane), immediate: true });
@@ -2078,7 +2119,8 @@ function renderStarter() {
   const warnings = s ? vitalWarningsHtml(s) : "";
   box.innerHTML = (s
     ? `<strong>Taster ${escapeHtml(s.letter || "?")}</strong>${s.name ? ` <span class="small text-muted">${escapeHtml(s.name)}</span>` : ""}${warnings ? ` <span class="small">${warnings}</span>` : ""}`
-    : `<span class="text-muted small">kein Starter – Taster hierher ziehen</span>`) + pendingHtml;
+    : p ? `<span class="text-muted small">kein Starter – Taster hierher ziehen</span>`
+      : mobileTasterChoice("starter", "kein Starter – Taster hierher ziehen")) + pendingHtml;
 }
 
 function renderFinishBox() {
@@ -2094,7 +2136,8 @@ function renderFinishBox() {
   const warnings = f ? vitalWarningsHtml(f) : "";
   box.innerHTML = (f
     ? `<strong>Taster ${escapeHtml(f.letter || "?")}</strong>${f.name ? ` <span class="small text-muted">${escapeHtml(f.name)}</span>` : ""}${warnings ? ` <span class="small">${warnings}</span>` : ""}`
-    : `<span class="text-muted small">kein Zieleinlauf – Taster hierher ziehen (optional)</span>`) + pendingHtml;
+    : p ? `<span class="text-muted small">kein Zieleinlauf – Taster hierher ziehen (optional)</span>`
+      : mobileTasterChoice("ziel", "kein Zieleinlauf – Taster hierher ziehen (optional)")) + pendingHtml;
 }
 
 function renderInfoBox() {
@@ -2107,7 +2150,7 @@ function renderInfoBox() {
   const warnings = info ? vitalWarningsHtml(info) : "";
   box.innerHTML = info
     ? `<strong>Taster ${escapeHtml(info.letter || "?")}</strong>${info.name ? ` <span class="small text-muted">${escapeHtml(info.name)}</span>` : ""}${warnings ? ` <span class="small">${warnings}</span>` : ""}`
-    : `<span class="text-muted small">kein Info-Taster – Taster hierher ziehen</span>`;
+    : mobileTasterChoice("info", "kein Info-Taster – Taster hierher ziehen");
 }
 
 // Messergebnisse des Servers (Zeiten je Lauf und Bahn)
@@ -2122,6 +2165,7 @@ let clockUpdateTimer = null;
 let lastUnresolvedFinish = null;
 let lastUnresolvedLane = null;
 let lastDeferredPresses = null;
+let lastParkedPresses = null;
 let laneReviewInputs = new Map();
 let finishReviewInputs = new Map();
 
@@ -2162,6 +2206,12 @@ function laneReviewReason(reason) {
   if (reasons[reason]) return reasons[reason];
   if (/^replay_http_\d+$/.test(reason || "")) return `Vorgemerkter Druck konnte nicht verarbeitet werden (${reason}).`;
   return `Grund: ${reason || "unbekannt"}.`;
+}
+
+function reviewHistory(press) {
+  return (press.review_history || []).map(entry =>
+    `Zuvor unbewertet dokumentiert: ${entry.note || "ohne Begründung"}.`
+  ).join("\n");
 }
 
 function renderDeferredPresses(presses, replayPending, revision) {
@@ -2227,10 +2277,11 @@ function renderUnresolvedLanes(presses) {
     label.textContent = [
       `Taster ${press.mac}, Druckzeit ${reviewTimestamp(press.ts)}, bisherige Zuordnung: ${reviewRole(press.original_lane)}.`,
       laneReviewReason(press.reason),
+      reviewHistory(press),
       press.review_run_key ? `Bei der Prüfung aktuell: Lauf ${press.review_run_key} (nicht automatisch der zugehörige Lauf).` : "Lauf bei der Prüfung: für diesen älteren Fall nicht gespeichert.",
       reviewStartContext(press),
       "Startzeiten sind nur Orientierung; die tatsächliche Zuordnung muss geprüft werden.",
-    ].join("\n");
+    ].filter(Boolean).join("\n");
     const select = document.createElement("select");
     select.className = "form-select form-select-sm mb-2";
     const empty = document.createElement("option");
@@ -2252,7 +2303,7 @@ function renderUnresolvedLanes(presses) {
     const note = document.createElement("input");
     note.className = "form-control form-control-sm mb-2";
     note.maxLength = 500;
-    note.placeholder = "Begründung / Bezug zum Protokoll (erforderlich)";
+    note.placeholder = "Begründung (für Zuordnung erforderlich, sonst optional)";
     const draft = drafts.get(press.id);
     if (draft) {
       note.value = draft.note;
@@ -2267,8 +2318,8 @@ function renderUnresolvedLanes(presses) {
     assign.textContent = "Ausgewählt zuordnen";
     park.textContent = "Unbewertet dokumentieren";
     const resolve = async (choice) => {
-      if (!note.value.trim()) { alert("Bitte eine Begründung angeben."); return; }
       if (!choice) { alert("Bitte einen Lauf und eine Rolle wählen."); return; }
+      if (choice.action !== "park" && !note.value.trim()) { alert("Bitte eine Begründung angeben."); return; }
       const description = choice.action === "park" ? "unbewertet dokumentieren" : select.selectedOptions[0].textContent + " zuordnen";
       if (!confirm(`Diesen Druck wirklich ${description}?`)) return;
       assign.disabled = park.disabled = true;
@@ -2293,7 +2344,9 @@ function renderUnresolvedFinish(presses) {
   if (signature === lastUnresolvedFinish) return;
   lastUnresolvedFinish = signature;
   const box = byId("unresolvedFinishAlerts");
-  const choices = new Map([...finishReviewInputs].map(([id, select]) => [id, select.value]));
+  const drafts = new Map([...finishReviewInputs].map(([id, fields]) => [
+    id, { choice: fields.select.value, note: fields.note.value },
+  ]));
   finishReviewInputs = new Map();
   box.replaceChildren();
   box.classList.toggle("d-none", presses.length === 0);
@@ -2309,7 +2362,12 @@ function renderUnresolvedFinish(presses) {
     row.className = "d-flex flex-wrap align-items-center gap-2 mb-2";
     const label = document.createElement("span");
     label.style.whiteSpace = "pre-line";
-    label.textContent = `Taster ${press.mac}, Zieleinlauf, Druckzeit ${reviewTimestamp(press.ts)}\n${reviewStartContext(press)}\nStartzeiten sind nur Orientierung; die tatsächliche Zuordnung muss geprüft werden.`;
+    label.textContent = [
+      `Taster ${press.mac}, Zieleinlauf, Druckzeit ${reviewTimestamp(press.ts)}`,
+      reviewHistory(press),
+      reviewStartContext(press),
+      "Startzeiten sind nur Orientierung; die tatsächliche Zuordnung muss geprüft werden.",
+    ].filter(Boolean).join("\n");
     const select = document.createElement("select");
     select.className = "form-select form-select-sm";
     select.style.width = "auto";
@@ -2323,6 +2381,10 @@ function renderUnresolvedFinish(presses) {
       option.textContent = `Lauf ${candidate.run_key}: ${formatMs(candidate.time_ms)}`;
       select.append(option);
     });
+    const note = document.createElement("input");
+    note.className = "form-control form-control-sm";
+    note.maxLength = 500;
+    note.placeholder = "Begründung für unbewertete Dokumentation (optional)";
     const button = document.createElement("button");
     const duplicateButton = document.createElement("button");
     const parkButton = document.createElement("button");
@@ -2331,9 +2393,12 @@ function renderUnresolvedFinish(presses) {
     button.textContent = "Als zusätzliche Zeit zuordnen";
     duplicateButton.textContent = "Als Duplikat bestätigen";
     parkButton.textContent = "Unbewertet dokumentieren";
-    const savedChoice = choices.get(press.id);
-    if ([...select.children].some(option => option.value === savedChoice)) select.value = savedChoice;
-    finishReviewInputs.set(press.id, select);
+    const draft = drafts.get(press.id);
+    if (draft) {
+      note.value = draft.note;
+      if ([...select.children].some(option => option.value === draft.choice)) select.value = draft.choice;
+    }
+    finishReviewInputs.set(press.id, { select, note });
     duplicateButton.disabled = !press.candidates.some(c => c.run_key === select.value && c.duplicate);
     select.addEventListener("change", () => {
       duplicateButton.disabled = !press.candidates.some(c => c.run_key === select.value && c.duplicate);
@@ -2362,13 +2427,10 @@ function renderUnresolvedFinish(presses) {
     button.addEventListener("click", () => resolve("assign"));
     duplicateButton.addEventListener("click", () => resolve("duplicate"));
     parkButton.addEventListener("click", async () => {
-      const note = prompt("Begründung / Bezug zum Protokoll:");
-      if (note === null) return;
-      if (!note.trim()) { alert("Bitte eine Begründung angeben."); return; }
       if (!confirm("Diesen Zieleinlaufdruck wirklich unbewertet dokumentieren?")) return;
       parkButton.disabled = true;
       try {
-        await apiPost("/api/finish/resolve", { id: press.id, action: "park", run_key: null, note });
+        await apiPost("/api/finish/resolve", { id: press.id, action: "park", run_key: null, note: note.value });
         await loadRunStatus();
       } catch (error) {
         alert("Klärung fehlgeschlagen: " + error.message);
@@ -2376,9 +2438,50 @@ function renderUnresolvedFinish(presses) {
         parkButton.disabled = false;
       }
     });
-    row.append(label, select, button, duplicateButton, parkButton);
+    row.append(label, select, note, button, duplicateButton, parkButton);
     box.append(row);
   });
+}
+
+function renderParkedPresses(lanes, finishes) {
+  const signature = JSON.stringify([lanes, finishes]);
+  if (signature === lastParkedPresses) return;
+  lastParkedPresses = signature;
+  const section = byId("parkedPressSection");
+  const list = byId("parkedPresses");
+  const entries = [
+    ...lanes.map(press => ({ kind: "lane", press })),
+    ...finishes.map(press => ({ kind: "finish", press })),
+  ];
+  section.classList.toggle("d-none", entries.length === 0);
+  byId("parkedPressSummary").textContent = `Unbewertet dokumentiert (${entries.length})`;
+  list.replaceChildren();
+  for (const { kind, press } of entries) {
+    const row = document.createElement("div");
+    row.className = "border-top pt-2 mb-2";
+    const label = document.createElement("p");
+    const role = kind === "finish" ? "Zieleinlauf" : reviewRole(press.original_lane);
+    label.textContent = `Taster ${press.mac}, ${role}, Druckzeit ${reviewTimestamp(press.ts)}. Begründung: ${press.note || "keine"}.`;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "btn btn-sm btn-outline-secondary";
+    button.textContent = "Erneut prüfen";
+    button.addEventListener("click", async () => {
+      if (!confirm("Diesen Druck erneut zur manuellen Prüfung öffnen? Er wird dabei nicht gewertet.")) return;
+      button.disabled = true;
+      try {
+        await apiPost("/api/press-review/reopen", {
+          kind, id: press.id, park_token: press.park_token ?? null,
+        });
+        await loadRunStatus();
+      } catch (error) {
+        alert("Erneutes Öffnen fehlgeschlagen: " + error.message);
+        button.disabled = false;
+      }
+    });
+    row.append(label, button);
+    list.append(row);
+  }
 }
 
 function renderRejectedTasters(rejected) {
@@ -2405,6 +2508,7 @@ async function loadRunStatus() {
   runStatus = await apiGet("/api/run-status");
   renderUnresolvedFinish(runStatus.unresolved_finish_presses || []);
   renderUnresolvedLanes(runStatus.unresolved_lane_presses || []);
+  renderParkedPresses(runStatus.parked_lane_presses || [], runStatus.parked_finish_presses || []);
   renderRejectedTasters(runStatus.rejected_tasters || []);
   byId("deferredBufferAlert").classList.toggle("d-none", !runStatus.deferred_buffer_full);
   byId("replayPendingAlert").classList.toggle("d-none", !runStatus.replay_pending_run);
@@ -2829,7 +2933,7 @@ function renderLanesTable() {
     const activeBtn = assign.active ? findButtonById(assign.active) : null;
     const pendingBtn = assign.pending ? findButtonById(assign.pending) : null;
 
-    let tasterHtml = `<span class="text-muted small">kein Taster</span>`;
+    let tasterHtml = mobileTasterChoice(b, "kein Taster");
     let laneLevel = "";
     if (activeBtn || pendingBtn) {
       let main = activeBtn ? (activeBtn.letter || "?") : (pendingBtn.letter || "?");
@@ -3308,6 +3412,7 @@ async function init() {
   setInterval(() => {
     if (!pageIsVisible()) return;
     if (document.querySelector(".taster-card.dragging")) return;
+    if (mobileAssignmentInFlight || document.activeElement?.classList.contains("mobile-taster-select")) return;
     loadButtons().catch(() => {});
   }, 5000);
   // Live-Ansicht des Exports (/legacy/heats.xml), wie ihn JAuswertung abholt

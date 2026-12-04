@@ -62,7 +62,7 @@ from werkzeug.exceptions import HTTPException
 from xml_writer import create_xml_heats
 
 
-APP_VERSION: Final[str] = "0.46.2"
+APP_VERSION: Final[str] = "0.46.3"
 DEFAULT_PORT: Final[int] = 1999  # Since JAuswertung expected this port
 EXIT_ERROR: Final[int] = 1
 STATE_KEY: Final[str] = "STATE"
@@ -158,6 +158,7 @@ class PressEvent(TypedDict):
 
 class UnresolvedFinish(PressEvent):
     id: str
+    review_history: NotRequired[list[dict[str, Any]]]
 
 
 @dataclass(slots=True)
@@ -1409,6 +1410,18 @@ def api_post_assign():
         return jsonify({"ok": False, "error": "Der Info-Taster kann nur dem Koffer-Pi zugeordnet werden."}), 400
     current_mapping = st["assignments"]["mapping"]
     pending = st["assignments"].setdefault("pending", {})
+
+    if payload.get("only_if_free") is True and (
+        not any(t.get("mac") == mac for t in st.get("tasters", []))
+        or mac in current_mapping.values()
+        or mac in pending.values()
+        or current_mapping.get(lane_key)
+        or pending.get(lane_key)
+    ):
+        return jsonify({
+            "ok": False,
+            "error": "Taster oder Zuordnung ist nicht mehr frei. Bitte Ansicht aktualisieren.",
+        }), 409
 
     occupant = current_mapping.get(lane_key)
     if (
@@ -3306,7 +3319,7 @@ def api_resolve_finish() -> ResponseReturnValue:
     item_id = payload.get("id")
     run_key = payload.get("run_key")
     action = payload.get("action", "assign")
-    note = payload.get("note")
+    note = payload.get("note", "")
     if (
         not isinstance(item_id, str)
         or action not in ("assign", "duplicate", "park")
@@ -3316,7 +3329,7 @@ def api_resolve_finish() -> ResponseReturnValue:
         )
         or (
             action == "park"
-            and (run_key is not None or not isinstance(note, str) or not note.strip())
+            and (run_key is not None or not isinstance(note, str))
         )
     ):
         return jsonify({"ok": False, "error": "Ungueltige Zuordnung."}), 400
@@ -3338,10 +3351,13 @@ def api_resolve_finish() -> ResponseReturnValue:
         if note is not None and len(note) > 500:
             return jsonify({"ok": False, "error": "Begruendung ist zu lang."}), 400
         st["unresolved_finish_presses"] = [p for p in pending if p["id"] != item["id"]]
-        receipt = {
+        receipt: dict[str, Any] = {
             "run_key": None, "index": None, "action": action, "mac": item["mac"],
             "ts": item["ts"], "trigger_id": item.get("trigger_id"), "note": note.strip(),
+            "reviewed_ts": now_ms(), "park_token": uuid.uuid4().hex,
         }
+        if item.get("review_history"):
+            receipt["review_history"] = item["review_history"]
         st.setdefault("finish_resolution_receipts", {})[item_id] = receipt
         save_state(st)
         logger.warning("Zieleinlaufdruck manuell unbewertet dokumentiert: id=%s", item_id)
@@ -3374,6 +3390,8 @@ def api_resolve_finish() -> ResponseReturnValue:
         "ts": item["ts"],
         "trigger_id": item.get("trigger_id"),
     }
+    if item.get("review_history"):
+        receipt["review_history"] = item["review_history"]
     st.setdefault("finish_resolution_receipts", {})[item_id] = receipt
     if action == "duplicate":
         save_state(st)
@@ -3695,17 +3713,20 @@ def api_resolve_lane_review() -> ResponseReturnValue:
     action = payload.get("action")
     if not isinstance(item_id, str) or action not in ("assign", "finish", "park"):
         return jsonify({"ok": False, "error": "Ungueltige Klaerung."}), 400
+    note = payload.get("note", "")
+    if not isinstance(note, str) or len(note) > 500 or (action != "park" and not note.strip()):
+        return jsonify(
+            {"ok": False, "error": "Begruendung fuer die Zuordnung angeben (maximal 500 Zeichen)."}
+        ), 400
     pending = st.get("unresolved_lane_presses") or []
     item = next((p for p in pending if p.get("id") == item_id), None)
     if item is None:
         previous = next(
             (p for p in st.get("reviewed_lane_presses") or [] if p.get("id") == item_id), None
         )
-        note_value = payload.get("note")
         if (
             previous
-            and isinstance(note_value, str)
-            and previous.get("note") == note_value.strip()
+            and previous.get("note") == note.strip()
             and all(previous.get(k) == payload.get(k) for k in ("action", "run_key", "lane"))
         ):
             if previous.get("action") in ("assign", "finish"):
@@ -3716,11 +3737,6 @@ def api_resolve_lane_review() -> ResponseReturnValue:
         ), 409
     run_key = payload.get("run_key")
     lane = payload.get("lane")
-    note = payload.get("note")
-    if not isinstance(note, str) or not note.strip() or len(note) > 500:
-        return jsonify(
-            {"ok": False, "error": "Begruendung fuer die manuelle Klaerung angeben."}
-        ), 400
     if action in ("assign", "finish"):
         if not isinstance(run_key, str):
             return jsonify({"ok": False, "error": "Lauf auswaehlen."}), 400
@@ -3744,6 +3760,8 @@ def api_resolve_lane_review() -> ResponseReturnValue:
         "note": note.strip(),
         "reviewed_ts": now_ms(),
     }
+    if action == "park":
+        reviewed["park_token"] = uuid.uuid4().hex
     st["unresolved_lane_presses"] = [p for p in pending if p["id"] != item_id]
     st.setdefault("reviewed_lane_presses", []).append(reviewed)
     if action == "assign":
@@ -3808,6 +3826,67 @@ def api_resolve_lane_review() -> ResponseReturnValue:
         lane,
     )
     return jsonify({"ok": True, "reviewed": True})
+
+
+@app.post("/api/press-review/reopen")
+def api_reopen_press_review() -> ResponseReturnValue:
+    st = load_state()
+    payload = request.get_json(force=True, silent=True) or {}
+    if not isinstance(payload, dict):
+        return jsonify({"ok": False, "error": "Ungueltige Anfrage."}), 400
+    kind, item_id, token = payload.get("kind"), payload.get("id"), payload.get("park_token")
+    if kind not in ("lane", "finish") or not isinstance(item_id, str) or (
+        token is not None and not isinstance(token, str)
+    ):
+        return jsonify({"ok": False, "error": "Ungueltige Anfrage."}), 400
+
+    if kind == "lane":
+        pending = st.get("unresolved_lane_presses") or []
+        record = next(
+            (p for p in st.get("reviewed_lane_presses") or [] if p.get("id") == item_id), None
+        )
+    else:
+        pending = st.get("unresolved_finish_presses") or []
+        record = (st.get("finish_resolution_receipts") or {}).get(item_id)
+    if record is None:
+        item = next((p for p in pending if p.get("id") == item_id), None)
+        history = item.get("review_history") if item else None
+        if history and history[-1].get("park_token") == token:
+            return jsonify({"ok": True})
+        return jsonify({"ok": False, "error": "Druck nicht gefunden oder bereits geklaert."}), 409
+    if record.get("action") != "park" or record.get("park_token") != token:
+        return jsonify({"ok": False, "error": "Der dokumentierte Druck hat sich geaendert."}), 409
+    if len(pending) >= DEFERRED_MAX_COUNT:
+        return jsonify({
+            "ok": False, "error": "Zu viele offene Druecke. Bitte zuerst andere klaeren.",
+        }), 409
+
+    history = list(record.get("review_history") or [])
+    history.append({
+        "action": "park", "note": record.get("note", ""),
+        "reviewed_ts": record.get("reviewed_ts"), "park_token": record.get("park_token"),
+    })
+    if kind == "lane":
+        restored = {
+            key: value for key, value in record.items()
+            if key not in ("action", "run_key", "lane", "note", "reviewed_ts", "park_token")
+        }
+        restored["review_history"] = history
+        st["reviewed_lane_presses"] = [
+            p for p in st.get("reviewed_lane_presses") or [] if p.get("id") != item_id
+        ]
+        st.setdefault("unresolved_lane_presses", []).append(restored)
+    else:
+        finish: UnresolvedFinish = {
+            "id": item_id, "mac": record["mac"], "ts": record["ts"], "review_history": history,
+        }
+        if record.get("trigger_id"):
+            finish["trigger_id"] = record["trigger_id"]
+        del st["finish_resolution_receipts"][item_id]
+        st.setdefault("unresolved_finish_presses", []).append(finish)
+    save_state(st)
+    logger.warning("Unbewerteten Druck erneut zur Pruefung geoeffnet: art=%s id=%s", kind, item_id)
+    return jsonify({"ok": True})
 
 
 def _replay_deferred(st: State) -> None:
@@ -4727,6 +4806,15 @@ def api_get_run_status():
                     "start_context": _review_start_context(st, int(press["ts"])),
                 }
                 for press in st.get("unresolved_lane_presses") or []
+            ],
+            "parked_lane_presses": [
+                press for press in st.get("reviewed_lane_presses") or []
+                if press.get("action") == "park"
+            ],
+            "parked_finish_presses": [
+                {"id": item_id, **receipt}
+                for item_id, receipt in (st.get("finish_resolution_receipts") or {}).items()
+                if receipt.get("action") == "park"
             ],
             "deferred_buffer_full": len(st.get("deferred_presses") or []) >= DEFERRED_MAX_COUNT
             or len(st.get("unresolved_finish_presses") or []) >= DEFERRED_MAX_COUNT
