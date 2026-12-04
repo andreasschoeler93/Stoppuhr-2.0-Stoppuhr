@@ -62,7 +62,7 @@ from werkzeug.exceptions import HTTPException
 from xml_writer import create_xml_heats
 
 
-APP_VERSION: Final[str] = "0.46.3"
+APP_VERSION: Final[str] = "0.46.4"
 DEFAULT_PORT: Final[int] = 1999  # Since JAuswertung expected this port
 EXIT_ERROR: Final[int] = 1
 STATE_KEY: Final[str] = "STATE"
@@ -1411,12 +1411,23 @@ def api_post_assign():
     current_mapping = st["assignments"]["mapping"]
     pending = st["assignments"].setdefault("pending", {})
 
+    expected = payload.get("expected_assignment")
+    if expected is not None and (
+        not isinstance(expected, dict)
+        or set(expected) != {"active", "pending"}
+        or any(value is not None and (not isinstance(value, str) or not value)
+               for value in expected.values())
+    ):
+        return jsonify({"ok": False, "error": "Ungueltiger Zuordnungsstand."}), 400
+    target_changed = (
+        current_mapping.get(lane_key) != expected["active"]
+        or pending.get(lane_key) != expected["pending"]
+    ) if expected is not None else bool(current_mapping.get(lane_key) or pending.get(lane_key))
     if payload.get("only_if_free") is True and (
         not any(t.get("mac") == mac for t in st.get("tasters", []))
         or mac in current_mapping.values()
         or mac in pending.values()
-        or current_mapping.get(lane_key)
-        or pending.get(lane_key)
+        or target_changed
     ):
         return jsonify({
             "ok": False,

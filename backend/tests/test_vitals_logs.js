@@ -198,7 +198,7 @@ test("mobile assignment offers only free tasters and labels offline ones", () =>
 
 test("mobile assignment uses guarded server operation and reports failures", async () => {
   const { context } = loadApp();
-  context.testSelect = { value: "B", dataset: { lane: "2" }, disabled: false };
+  context.testSelect = { value: "B", dataset: { lane: "2", activeMac: "A", pendingMac: "C" }, disabled: false };
   vm.runInContext(`buttons = [{ id: "B", mac: "B", role: "none" }];
     apiPost = async (path, body) => { globalThis.posted = { path, body }; };
     loadButtons = async () => {};`, context);
@@ -207,6 +207,8 @@ test("mobile assignment uses guarded server operation and reports failures", asy
   assert.equal(context.posted.body.mac, "B");
   assert.equal(context.posted.body.lane, 2);
   assert.equal(context.posted.body.only_if_free, true);
+  assert.equal(context.posted.body.expected_assignment.active, "A");
+  assert.equal(context.posted.body.expected_assignment.pending, "C");
   assert.equal(context.testSelect.disabled, false);
   assert.equal(context.testSelect.value, "");
   context.testSelect.value = "B";
@@ -216,6 +218,44 @@ test("mobile assignment uses guarded server operation and reports failures", asy
   assert.match(context.errorMessage, /nicht mehr frei/);
   assert.equal(context.testSelect.disabled, false);
   assert.equal(context.testSelect.value, "");
+});
+
+test("occupied roles and lanes offer a guarded mobile change alongside standby", () => {
+  const { context, elements } = loadApp();
+  const box = () => ({ classList: { add() {}, remove() {} }, innerHTML: "" });
+  elements.starterDrop = box();
+  elements.finishDrop = box();
+  elements.infoDrop = box();
+  const rows = [];
+  elements.bahnenTableBody = { innerHTML: "", appendChild: row => rows.push(row) };
+  elements.bahnenFooter = {};
+  context.document.createElement = () => ({
+    classList: { add() {} }, querySelector: () => ({ addEventListener() {} }),
+  });
+  vm.runInContext(`maxLane = 1; currentRun = 1;
+    startcards = { rows: [{ Lauf: 1, Bahn: 1 }] };
+    laneAssignments = { 1: { active: "A", pending: "P" } };
+    buttons = [
+      { id: "A", mac: "A", letter: "A", role: "bahn", lane: "1", online: true },
+      { id: "P", mac: "P", letter: "P", role: "none", pending_lane: "1", online: true },
+      { id: "S", mac: "S", letter: "S", role: "starter", online: true },
+      { id: "F", mac: "F", letter: "F", role: "finish", online: true },
+      { id: "I", mac: "I", letter: "I", role: "info", online: true },
+      { id: "B", mac: "B", letter: "B", role: "none", online: true }
+    ];
+    attachDropTargets = () => {}; updateClocks = () => {}; syncClockUpdateTimer = () => {};
+    renderStarter(); renderFinishBox(); renderInfoBox(); renderLanesTable();`, context);
+  for (const [html, active] of [
+    [elements.starterDrop.innerHTML, "S"], [elements.finishDrop.innerHTML, "F"],
+    [elements.infoDrop.innerHTML, "I"], [rows[0].innerHTML, "A"],
+  ]) {
+    assert.match(html, new RegExp(`data-active-mac="${active}"`));
+    assert.match(html, /value="B">Taster B<\/option>/);
+    assert.doesNotMatch(html, /value="P">/);
+  }
+  assert.match(rows[0].innerHTML, /Bereitschaft: P/);
+  assert.match(rows[0].innerHTML, /data-pending-mac="P"/);
+  assert.match(elements.infoDrop.innerHTML, /Taster direkt wechseln/);
 });
 
 test("lane row stays compact unless a value exceeds a limit", () => {

@@ -2041,16 +2041,17 @@ function laneArg(lane) {
   return /^\d+$/.test(String(lane)) ? Number(lane) : String(lane);
 }
 
-function mobileTasterChoice(lane, desktopHint) {
+function mobileTasterChoice(lane, desktopHint, active = null, pending = null) {
   const available = buttons.filter(btn => btn.mac && btn.role === "none" && !btn.pending_lane);
   const label = lane === "starter" ? "Starter" : lane === "ziel" ? "Zieleinlauf"
     : lane === "info" ? "Info" : `Bahn ${lane}`;
   const options = available.map(btn =>
     `<option value="${escapeHtml(btn.id)}">Taster ${escapeHtml(btn.letter || "?")}${btn.online ? "" : " (offline)"}</option>`
   ).join("");
-  return `<span class="desktop-assignment-hint text-muted small">${escapeHtml(desktopHint)}</span>` +
-    `<select class="mobile-taster-select form-select form-select-sm" data-lane="${escapeHtml(String(lane))}" aria-label="Taster für ${escapeHtml(label)} auswählen"${available.length ? "" : " disabled"}>` +
-    `<option value="">${available.length ? "Taster auswählen" : "Kein freier Taster"}</option>${options}</select>`;
+  const prompt = active ? (lane === "info" ? "Taster direkt wechseln" : "Taster wechseln") : "Taster auswählen";
+  return (desktopHint ? `<span class="desktop-assignment-hint text-muted small">${escapeHtml(desktopHint)}</span>` : "") +
+    `<select class="mobile-taster-select form-select form-select-sm" data-lane="${escapeHtml(String(lane))}" data-active-mac="${escapeHtml(active?.mac || "")}" data-pending-mac="${escapeHtml(pending?.mac || "")}" aria-label="Taster für ${escapeHtml(label)} auswählen"${available.length ? "" : " disabled"}>` +
+    `<option value="">${available.length ? prompt : "Kein freier Taster"}</option>${options}</select>`;
 }
 
 let mobileAssignmentInFlight = false;
@@ -2066,6 +2067,7 @@ async function assignMobileTaster(select) {
   try {
     await apiPost("/api/assign", {
       mac: btn.mac, lane: laneArg(select.dataset.lane), only_if_free: true,
+      expected_assignment: { active: select.dataset.activeMac || null, pending: select.dataset.pendingMac || null },
     });
     await loadButtons();
   } catch (e) {
@@ -2120,7 +2122,8 @@ function renderStarter() {
   box.innerHTML = (s
     ? `<strong>Taster ${escapeHtml(s.letter || "?")}</strong>${s.name ? ` <span class="small text-muted">${escapeHtml(s.name)}</span>` : ""}${warnings ? ` <span class="small">${warnings}</span>` : ""}`
     : p ? `<span class="text-muted small">kein Starter – Taster hierher ziehen</span>`
-      : mobileTasterChoice("starter", "kein Starter – Taster hierher ziehen")) + pendingHtml;
+      : mobileTasterChoice("starter", "kein Starter – Taster hierher ziehen")) + pendingHtml
+    + (s ? mobileTasterChoice("starter", "", s, p) : "");
 }
 
 function renderFinishBox() {
@@ -2137,7 +2140,8 @@ function renderFinishBox() {
   box.innerHTML = (f
     ? `<strong>Taster ${escapeHtml(f.letter || "?")}</strong>${f.name ? ` <span class="small text-muted">${escapeHtml(f.name)}</span>` : ""}${warnings ? ` <span class="small">${warnings}</span>` : ""}`
     : p ? `<span class="text-muted small">kein Zieleinlauf – Taster hierher ziehen (optional)</span>`
-      : mobileTasterChoice("ziel", "kein Zieleinlauf – Taster hierher ziehen (optional)")) + pendingHtml;
+      : mobileTasterChoice("ziel", "kein Zieleinlauf – Taster hierher ziehen (optional)")) + pendingHtml
+    + (f ? mobileTasterChoice("ziel", "", f, p) : "");
 }
 
 function renderInfoBox() {
@@ -2149,7 +2153,7 @@ function renderInfoBox() {
   if (level) box.classList.add("lvl-" + level);
   const warnings = info ? vitalWarningsHtml(info) : "";
   box.innerHTML = info
-    ? `<strong>Taster ${escapeHtml(info.letter || "?")}</strong>${info.name ? ` <span class="small text-muted">${escapeHtml(info.name)}</span>` : ""}${warnings ? ` <span class="small">${warnings}</span>` : ""}`
+    ? `<strong>Taster ${escapeHtml(info.letter || "?")}</strong>${info.name ? ` <span class="small text-muted">${escapeHtml(info.name)}</span>` : ""}${warnings ? ` <span class="small">${warnings}</span>` : ""}${mobileTasterChoice("info", "", info)}`
     : mobileTasterChoice("info", "kein Info-Taster – Taster hierher ziehen");
 }
 
@@ -2945,6 +2949,7 @@ function renderLanesTable() {
       laneLevel = tasterLevel(shown, true);
       const warnings = vitalWarningsHtml(shown);
       tasterHtml = `<div class="taster-assigned"><strong>Taster ${escapeHtml(main)}</strong>${extra}${warnings ? `<div class="small">${warnings}</div>` : ""}</div>`;
+      if (activeBtn) tasterHtml += mobileTasterChoice(b, "", activeBtn, pendingBtn);
     }
 
     tr.innerHTML = `

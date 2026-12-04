@@ -11,6 +11,9 @@ class PendingSwapTests(unittest.TestCase):
         self.state["assignments"]["mapping"] = {"1": "A"}
         self.state["startcards_per_run"] = {"1": [{"Bahn": "1", "Name": "X", "Disziplin": "D"}]}
         self.state["current_run"] = 1
+        old_secret = stopwatch.app.secret_key
+        stopwatch.app.secret_key = "pending-swap-test-secret"
+        self.addCleanup(setattr, stopwatch.app, "secret_key", old_secret)
         stopwatch.app.config["AUTH_DISABLED"] = True
         self.client = stopwatch.app.test_client()
         for name, fn in (
@@ -64,6 +67,68 @@ class PendingSwapTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.state["assignments"]["mapping"], {"1": "A", "2": "B"})
         self.assertEqual(self.state["assignments"]["pending"], {"3": "C"})
+
+    def test_mobile_change_respects_standby_and_rejects_stale_assignments(self):
+        self.state["tasters"] = [{"mac": mac} for mac in ("A", "B", "C")]
+        request = {
+            "mac": "B", "lane": 1, "only_if_free": True,
+            "expected_assignment": {"active": "A", "pending": None},
+        }
+        response = self.client.post("/api/assign", json=request)
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json["pending"])
+        self.assertEqual(self.state["assignments"]["mapping"], {"1": "A"})
+        self.assertEqual(self.state["assignments"]["pending"], {"1": "B"})
+
+        before = copy.deepcopy(self.state["assignments"])
+        stale = {**request, "mac": "C"}
+        self.assertEqual(self.client.post("/api/assign", json=stale).status_code, 409)
+        self.assertEqual(self.state["assignments"], before)
+        stale["expected_assignment"] = {"active": "A", "pending": "B"}
+        self.assertEqual(self.client.post("/api/assign", json=stale).status_code, 200)
+        self.assertEqual(self.state["assignments"]["pending"], {"1": "C"})
+        self.assertEqual(stopwatch._try_pending_swap(self.state, "C"), "1")
+        self.assertEqual(self.state["assignments"]["mapping"], {"1": "C"})
+
+        stale["expected_assignment"] = {"active": "A", "pending": "C"}
+        self.assertEqual(self.client.post("/api/assign", json=stale).status_code, 409)
+        self.assertEqual(self.state["assignments"]["mapping"], {"1": "C"})
+
+    def test_mobile_change_of_info_is_immediate_as_before(self):
+        self.state["tasters"] = [{"mac": "A"}, {"mac": "B"}]
+        self.state["assignments"]["mapping"] = {"info": "A"}
+        response = self.client.post("/api/assign", json={
+            "mac": "B", "lane": "info", "only_if_free": True,
+            "expected_assignment": {"active": "A", "pending": None},
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.state["assignments"]["mapping"], {"info": "B"})
+        self.assertEqual(self.state["assignments"]["pending"], {})
+
+    def test_mobile_change_marks_starter_and_finish_as_standby(self):
+        self.state["tasters"] = [{"mac": "A"}, {"mac": "B"}]
+        for lane in ("starter", "ziel"):
+            with self.subTest(lane=lane):
+                self.state["assignments"]["mapping"] = {lane: "A"}
+                self.state["assignments"]["pending"] = {}
+                response = self.client.post("/api/assign", json={
+                    "mac": "B", "lane": lane, "only_if_free": True,
+                    "expected_assignment": {"active": "A", "pending": None},
+                })
+                self.assertEqual(response.status_code, 200)
+                self.assertTrue(response.json["pending"])
+                self.assertEqual(self.state["assignments"]["mapping"], {lane: "A"})
+                self.assertEqual(self.state["assignments"]["pending"], {lane: "B"})
+
+    def test_mobile_change_rejects_invalid_expected_assignment(self):
+        self.state["tasters"] = [{"mac": "A"}, {"mac": "B"}]
+        before = copy.deepcopy(self.state["assignments"])
+        response = self.client.post("/api/assign", json={
+            "mac": "B", "lane": 1, "only_if_free": True,
+            "expected_assignment": {"active": "A"},
+        })
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.state["assignments"], before)
 
     def test_taster_display_formats_names_given_name_first(self):
         card = self.state["startcards_per_run"]["1"][0]
