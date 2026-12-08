@@ -6,6 +6,7 @@ import vitals_history
 class FakeRedis:
     def __init__(self):
         self.lists = {}
+        self.lrange_calls = []
 
     def pipeline(self):
         return self
@@ -20,11 +21,18 @@ class FakeRedis:
         return []
 
     def lrange(self, key, start, end):
-        return list(self.lists.get(key, []))
+        self.lrange_calls.append((start, end))
+        values = self.lists.get(key, [])
+        start = start if start >= 0 else max(0, len(values) + start)
+        end = end if end >= 0 else len(values) + end
+        return list(values[start:end + 1])
 
     def lindex(self, key, index):
         values = self.lists.get(key, [])
         return values[index] if values else None
+
+    def llen(self, key):
+        return len(self.lists.get(key, []))
 
 
 class VitalsHistoryTest(unittest.TestCase):
@@ -36,6 +44,18 @@ class VitalsHistoryTest(unittest.TestCase):
         pts = vitals_history.history(r, "AA", since_ms=1500)
         self.assertEqual(pts, [[2000, None, None, None, None, None]])
         self.assertEqual(vitals_history.history(r, "BB"), [])
+
+    def test_recent_history_reads_only_the_newest_list_batch(self):
+        r = FakeRedis()
+        key = vitals_history.KEY_PREFIX + "AA"
+        r.lists[key] = [
+            f"[{ts},1,null,null,null,null]" for ts in range(3000)
+        ]
+
+        points = vitals_history.history(r, "AA", since_ms=2950)
+
+        self.assertEqual([point[0] for point in points], list(range(2950, 3000)))
+        self.assertEqual(r.lrange_calls, [(2000, 2999)])
 
     def test_clock_offset_history_stores_measured_and_applied_values(self):
         r = FakeRedis()

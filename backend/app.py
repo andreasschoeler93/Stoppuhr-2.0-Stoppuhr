@@ -67,7 +67,7 @@ from flask.typing import ResponseReturnValue
 from xml_writer import create_xml_heats
 
 
-APP_VERSION: Final[str] = "0.47.2"
+APP_VERSION: Final[str] = "0.47.3"
 DEFAULT_PORT: Final[int] = 1999  # Since JAuswertung expected this port
 EXIT_ERROR: Final[int] = 1
 STARTER_KEY: Final[str] = "starter"
@@ -310,11 +310,14 @@ def _advance_run(st: State) -> None:
         startcards = st.get("startcards") or {}
         if startcards.get("synthetic"):
             next_run = current_run + 1
-            cards = state_store.demo_startcards_for_run(next_run)
+            lanes = state_store.demo_assigned_lanes(st)
+            cards = state_store.demo_startcards_for_run(next_run, lanes)
             st.setdefault("startcards_per_run", {})[str(next_run)] = cards
             rows = startcards.setdefault("rows", [])
             rows.extend(cards)
             startcards["row_count"] = len(rows)
+            startcards["max_lane"] = max(lanes, default=0)
+            startcards["synthetic_lanes"] = lanes
             runs = {
                 int(run) for run in startcards.get("runs", [])
                 if str(run).isdigit()
@@ -1321,7 +1324,12 @@ def _taster_with_vitals(
 @app.get("/api/mapping")
 def get_mapping():
     st = _active_state(load_state())
-    max_lane = int(st.get("startcards", {}).get("max_lane", 0) or 0)
+    startcards = st.get("startcards", {})
+    max_lane = (
+        state_store.DEMO_LANE_COUNT
+        if startcards.get("synthetic")
+        else int(startcards.get("max_lane", 0) or 0)
+    )
     current_mapping = st.get("assignments", {}).get("mapping", {})
 
     tasters = [_taster_with_vitals(t, st.get("vitals", {})) for t in st.get("tasters", [])]
@@ -1361,7 +1369,12 @@ def get_mapping():
 def get_mapping_endpoint():
     """Returns the mapping for all available lanes based on max_lane."""
     st = _active_state(load_state())
-    max_lane = int(st.get("startcards", {}).get("max_lane", 0) or 0)
+    startcards = st.get("startcards", {})
+    max_lane = (
+        state_store.DEMO_LANE_COUNT
+        if startcards.get("synthetic")
+        else int(startcards.get("max_lane", 0) or 0)
+    )
     current_mapping = st.get("assignments", {}).get("mapping", {})
 
     # Create a complete mapping for all lanes from 1 to max_lane
@@ -4656,12 +4669,16 @@ def api_get_display():
             if str(card.get("Bahn", "")).isdigit()
             and 1 <= int(card["Bahn"]) <= INFO_LANES_MAX
         }
-        lane_count = min(
-            max(out["max_lane"], max(cards_by_lane, default=0)),
-            INFO_LANES_MAX,
-        )
+        if (st.get("startcards") or {}).get("synthetic"):
+            lane_numbers = sorted(cards_by_lane)
+        else:
+            lane_count = min(
+                max(out["max_lane"], max(cards_by_lane, default=0)),
+                INFO_LANES_MAX,
+            )
+            lane_numbers = list(range(1, lane_count + 1))
         lane_parts = []
-        for lane_number in range(1, lane_count + 1):
+        for lane_number in lane_numbers:
             lane_key = str(lane_number)
             card = cards_by_lane.get(lane_number)
             lane_time = _lane_time(presses, lane_key)
@@ -4676,7 +4693,7 @@ def api_get_display():
             lane_parts.append(
                 f"{lane_number},{lane_state},{lane_time if lane_time is not None else -1}"
             )
-        out["info_lane_count"] = lane_count
+        out["info_lane_count"] = len(lane_numbers)
         out["lanes"] = ";".join(lane_parts)
         out["info_lanes_done"] = sum(
             1 for key in presses if key != STARTER_KEY and _lane_time(presses, key) is not None

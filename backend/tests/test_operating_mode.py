@@ -131,10 +131,12 @@ class OperatingModeTests(unittest.TestCase):
 
         self.assertEqual(startcards.status_code, 200)
         self.assertTrue(startcards.json["synthetic"])
-        self.assertEqual(startcards.json["max_lane"], 10)
-        self.assertEqual(len(startcards.json["rows"]), 10)
+        self.assertEqual(startcards.json["max_lane"], 1)
+        self.assertEqual(startcards.json["synthetic_lanes"], [1])
+        self.assertEqual(len(startcards.json["rows"]), 1)
         self.assertEqual(startcards.json["rows"][0]["Name"], "Mustermann, Max")
         self.assertEqual(mapping.status_code, 200)
+        self.assertEqual(len(mapping.json["mapping"]), 10)
         self.assertEqual(mapping.json["mapping"]["1"]["mac"], "BB")
         self.assertNotIn(
             "BB", [taster["mac"] for taster in mapping.json["unmapped_taster"]]
@@ -142,7 +144,56 @@ class OperatingModeTests(unittest.TestCase):
         self.assertEqual(display.status_code, 200)
         self.assertEqual(display.json["role"], "lane")
         self.assertEqual(display.json["name"], "Max Mustermann")
-        self.assertEqual(display.json["max_lane"], 10)
+        self.assertEqual(display.json["max_lane"], 1)
+
+    def test_synthetic_demo_lanes_follow_live_assignments(self):
+        self._set_demo_without_startcards()
+        self.state["assignments"]["mapping"]["3"] = "CC"
+
+        startcards = self.client.get("/api/startcards")
+
+        self.assertEqual(startcards.json["synthetic_lanes"], [1, 3])
+        self.assertEqual(startcards.json["max_lane"], 3)
+        self.assertEqual([row["Bahn"] for row in startcards.json["rows"]], ["1", "3"])
+
+    def test_demo_race_shows_lane_stop_on_starter_without_official_result(self):
+        self._set_demo_without_startcards()
+        self.state["demo_data"]["run_done_event_ts"] = None
+        start_ts = stopwatch.now_ms()
+        payload = {"mode": "demo", "mode_session_id": "demo-session"}
+
+        start = self.client.post(
+            "/api/triggers", json={**payload, "mac": "AA", "ts": start_ts}
+        )
+        stop = self.client.post(
+            "/api/triggers", json={**payload, "mac": "BB", "ts": start_ts + 6_000}
+        )
+        with patch.object(stopwatch, "_maybe_advance_run", return_value=True), patch.object(
+            stopwatch, "_ota_offer_for", return_value={}
+        ), patch.object(stopwatch, "_wifi_offer_for", return_value={}):
+            starter_display = self.client.get(
+                "/api/display", query_string={"mac": "AA"}
+            )
+
+        self.assertEqual(start.status_code, 200)
+        self.assertEqual(stop.status_code, 200)
+        self.assertTrue(self.state["demo_data"]["run_finished_ts"])
+        self.assertEqual(self.state["demo_data"]["run_done_event_ts"]["1"], start_ts + 6_000)
+        self.assertEqual(starter_display.status_code, 200)
+        self.assertEqual(starter_display.json["role"], "starter")
+        self.assertIn("1,s,6000", starter_display.json["lanes"])
+        self.assertEqual(self.state["results"], {"official": {"1": "unchanged"}})
+        self.assertEqual(self.state["triggers_per_run"], {})
+
+    def test_demo_without_assigned_lane_tasters_has_no_synthetic_lanes(self):
+        self.state["assignments"]["mapping"] = {"starter": "AA"}
+        self._set_demo_without_startcards()
+
+        startcards = self.client.get("/api/startcards")
+
+        self.assertEqual(startcards.json["synthetic_lanes"], [])
+        self.assertEqual(startcards.json["max_lane"], 0)
+        self.assertEqual(startcards.json["rows"], [])
 
     def test_synthetic_demo_runs_keep_counting_with_stable_names(self):
         self._set_demo_without_startcards()

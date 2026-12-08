@@ -10,6 +10,7 @@ STARTS_KEY: Final[str] = "RUN_STARTS"
 KEEP_HOURS: Final[int] = 48
 # Die Taster melden alle 10 s; etwas Reserve fuer schnellere Meldungen
 MAX_POINTS: Final[int] = KEEP_HOURS * 360 + 60
+HISTORY_READ_BATCH_SIZE: Final[int] = 1000
 FIELDS: Final[tuple[str, ...]] = ("battery", "vbat", "temp", "humidity", "rssi")
 PI_PREFIX: Final[str] = "PI_HIST:"
 PI_FIELDS: Final[tuple[str, ...]] = ("cpu_temp", "cpu_percent", "mem_percent")
@@ -69,18 +70,34 @@ def known(r: Any, since_ms: int = 0) -> list[dict[str, Any]]:
 
 
 def history(r: Any, mac: str, since_ms: int = 0) -> list[list[Any]]:
+    points: list[list[Any]] = []
     try:
-        raw = r.lrange(KEY_PREFIX + mac, 0, -1)
+        key = KEY_PREFIX + mac
+        end = r.llen(key)
+        while end > 0:
+            start = max(0, end - HISTORY_READ_BATCH_SIZE)
+            raw = r.lrange(key, start, end - 1)
+            if not raw:
+                break
+            older_point_found = False
+            # Entries are appended with server timestamps, so older batches can be skipped.
+            for item in reversed(raw):
+                try:
+                    point = json.loads(item)
+                except ValueError:
+                    continue
+                if not isinstance(point, list) or len(point) != len(FIELDS) + 1:
+                    continue
+                if point[0] < since_ms:
+                    older_point_found = True
+                    break
+                points.append(point)
+            if older_point_found:
+                break
+            end = start
     except Exception:  # noqa: BLE001
         return []
-    points: list[list[Any]] = []
-    for item in raw:
-        try:
-            p = json.loads(item)
-        except ValueError:
-            continue
-        if isinstance(p, list) and len(p) == len(FIELDS) + 1 and p[0] >= since_ms:
-            points.append(p)
+    points.reverse()
     return points
 
 

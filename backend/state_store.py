@@ -12,6 +12,9 @@ STATE_KEY: Final[str] = "STATE"
 MODE_DEMO: Final[str] = "demo"
 MODE_OFFICIAL: Final[str] = "official"
 DEMO_LANE_COUNT: Final[int] = 10
+DEMO_NULL_DEFAULT_KEYS: Final[frozenset[str]] = frozenset(
+    {"run_finished_ts", "replay_pending_run"}
+)
 DEMO_DATA_KEYS: Final[tuple[str, ...]] = (
     "results",
     "startcards",
@@ -44,7 +47,17 @@ DEMO_DATA_KEYS: Final[tuple[str, ...]] = (
 )
 
 
-def demo_startcards_for_run(run: int) -> list[dict[str, str]]:
+def demo_assigned_lanes(state: State) -> list[int]:
+    mapping = (state.get("assignments") or {}).get("mapping") or {}
+    lanes = {
+        int(lane)
+        for lane, mac in mapping.items()
+        if str(lane).isdigit() and mac and 1 <= int(lane) <= DEMO_LANE_COUNT
+    }
+    return sorted(lanes)
+
+
+def demo_startcards_for_run(run: int, lanes: list[int]) -> list[dict[str, str]]:
     return [
         {
             "Lauf": str(run),
@@ -53,30 +66,76 @@ def demo_startcards_for_run(run: int) -> list[dict[str, str]]:
             "Name": "Mustermann, Max",
             "Disziplin": "100 m Freistil",
         }
-        for lane in range(1, DEMO_LANE_COUNT + 1)
+        for lane in lanes
     ]
 
 
-def _ensure_demo_startcards(data: dict[str, Any], run: int) -> bool:
+def _ensure_demo_startcards(data: dict[str, Any], run: int, lanes: list[int]) -> bool:
     startcards_per_run = data.get("startcards_per_run") or {}
-    if any(startcards_per_run.values()):
+    startcards = copy.deepcopy(data.get("startcards") or {})
+    if not startcards.get("synthetic") and any(startcards_per_run.values()):
         return False
 
-    cards = demo_startcards_for_run(run)
-    startcards = copy.deepcopy(data.get("startcards") or {})
+    runs = set()
+    if startcards.get("synthetic"):
+        runs.update(
+            int(value) for value in startcards.get("runs", [])
+            if str(value).isdigit() and int(value) > 0
+        )
+        runs.update(
+            int(value) for value in startcards_per_run
+            if str(value).isdigit() and int(value) > 0
+        )
+    runs.add(run)
+    runs = sorted(runs)
+    next_startcards_per_run = {
+        str(number): demo_startcards_for_run(number, lanes)
+        for number in runs
+    }
+    rows = [
+        card
+        for number in runs
+        for card in next_startcards_per_run[str(number)]
+    ]
     startcards.update(
         {
             "loaded": False,
-            "row_count": len(cards),
-            "rows": cards,
-            "max_lane": DEMO_LANE_COUNT,
-            "runs": [run],
+            "row_count": len(rows),
+            "rows": rows,
+            "max_lane": max(lanes, default=0),
+            "runs": runs,
             "synthetic": True,
+            "synthetic_lanes": lanes,
         }
     )
+
+    changed = (
+        startcards != data.get("startcards")
+        or next_startcards_per_run != data.get("startcards_per_run")
+    )
+    if not changed:
+        return False
     data["startcards"] = startcards
-    data["startcards_per_run"] = {str(run): cards}
+    data["startcards_per_run"] = next_startcards_per_run
     return True
+
+
+def _ensure_demo_data_defaults(data: dict[str, Any]) -> bool:
+    missing = [
+        key for key in DEMO_DATA_KEYS
+        if key not in data or (data[key] is None and key not in DEMO_NULL_DEFAULT_KEYS)
+    ]
+    if not missing:
+        return False
+
+    defaults = default_state()
+    changed = False
+    for key in missing:
+        default = defaults.get(key)
+        if key not in data or default is not None:
+            data[key] = copy.deepcopy(default)
+            changed = True
+    return changed
 
 
 def default_state() -> State:
@@ -114,11 +173,29 @@ def default_state() -> State:
         "battery_calibrations": {},
         "startcards_per_run": defaultdict(list),
         "triggers_per_run": {},
+        "finish_per_run": {},
+        "finish_assign": {},
+        "finish_parked": {},
+        "finish_adopted": {},
         "current_run": 1,
         "current_attempt": 1,
+        "run_finished_ts": None,
         "aborted_attempts": [],
         "abort_requests": {},
         "starter_trigger_receipts": {},
+        "starter_stop_events": {},
+        "stopped_by_starter": [],
+        "starter_stop_ts": {},
+        "run_done_event_ts": {},
+        "start_deviation": {},
+        "prestart_presses": {},
+        "deferred_presses": [],
+        "unresolved_finish_presses": [],
+        "unresolved_lane_presses": [],
+        "reviewed_lane_presses": [],
+        "ignored_trigger_receipts": {},
+        "finish_resolution_receipts": {},
+        "replay_pending_run": None,
         "charger_manual_wake": None,
         "charger_manual_wake_results": [],
         "operating_mode": MODE_OFFICIAL,
@@ -140,7 +217,9 @@ def new_demo_data(state: State) -> dict[str, Any]:
     )
     data["current_run"] = available_runs[0] if available_runs else int(state.get("current_run") or 1)
     data["demo_round"] = 1
-    _ensure_demo_startcards(data, int(data["current_run"] or 1))
+    _ensure_demo_startcards(
+        data, int(data["current_run"] or 1), demo_assigned_lanes(state)
+    )
     return data
 
 
@@ -151,12 +230,18 @@ def demo_state_view(root: State, save: Callable[[State], None]) -> State:
         data["session_id"] = root.get("mode_session_id")
         root["demo_data"] = data
         save(root)
-    elif _ensure_demo_startcards(
-        data, int(data.get("current_run") or root.get("current_run") or 1)
-    ):
-        data["session_id"] = root.get("mode_session_id")
-        root["demo_data"] = data
-        save(root)
+    else:
+        changed = _ensure_demo_data_defaults(data)
+        if _ensure_demo_startcards(
+            data,
+            int(data.get("current_run") or root.get("current_run") or 1),
+            demo_assigned_lanes(root),
+        ):
+            changed = True
+        if changed:
+            data["session_id"] = root.get("mode_session_id")
+            root["demo_data"] = data
+            save(root)
 
     view = copy.deepcopy(root)
     for key in DEMO_DATA_KEYS:

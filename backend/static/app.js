@@ -74,6 +74,7 @@ const TASTER_COLORS = ["#0d6efd", "#dc3545", "#198754", "#fd7e14", "#6f42c1", "#
 let vitalsEnd = null;      // Ende des Zeitfensters in ms; null = jetzt (live)
 let vitalsArchive = null;  // geladener Wettkampf, solange das Archiv als Datenquelle dient
 const VITALS_MAX_H = 48;
+let vitalsRefreshPromise = null;
 
 function vitalsWindowMs() { return Number(byId("vitalsHours").value) * 3600 * 1000; }
 
@@ -120,8 +121,16 @@ function buildArchiveVitals(a) {
   vitalsEnd = null;
 }
 
-async function refreshVitals() {
-  await refreshLongtermVitals();
+function refreshVitals() {
+  if (!vitalsRefreshPromise) {
+    vitalsRefreshPromise = loadVitals().finally(() => {
+      vitalsRefreshPromise = null;
+    });
+  }
+  return vitalsRefreshPromise;
+}
+
+async function loadVitals() {
   const hours = Number(byId("vitalsHours").value);
   const win = hours * 3600 * 1000;
   byId("vitalsLive").classList.toggle("d-none", !vitalsArchive);
@@ -133,10 +142,15 @@ async function refreshVitals() {
     drawVitals();
     return;
   }
-  const list = ((await apiGet("/api/taster")).tasters || [])
+  const [tasterData, knownData] = await Promise.all([
+    apiGet("/api/taster"),
+    apiGet("/api/vitals/known?hours=" + VITALS_MAX_H)
+      .catch(() => ({ tasters: [] })),
+  ]);
+  const list = (tasterData.tasters || [])
     .slice().sort((a, b) => String(a.letter || "~").localeCompare(String(b.letter || "~")));
   // Auch Taster zeigen, die nach Wettkampfende nicht mehr angemeldet sind, deren Verlauf aber noch da ist
-  const known = (await apiGet("/api/vitals/known?hours=" + VITALS_MAX_H).catch(() => ({ tasters: [] }))).tasters || [];
+  const known = knownData.tasters || [];
   const plotted = list.map(t => ({ mac: t.mac, letter: t.letter, old: false }))
     .concat(known.filter(k => !list.some(t => t.mac === k.mac)).map(k => ({ mac: k.mac, letter: k.letter, old: true })))
     .sort((a, b) => String(a.letter || "~").localeCompare(String(b.letter || "~")));
@@ -145,15 +159,18 @@ async function refreshVitals() {
   // Der Server liefert ab "jetzt minus Stunden"; bei verschobenem Fenster entsprechend weiter zurueck
   const fetchH = Math.min(VITALS_MAX_H, (now - (t1 - win)) / 3600000);
   let starts = [];
-  const series = await Promise.all(plotted.map(async (t, i) => {
-    const d = await apiGet(`/api/vitals/history?mac=${encodeURIComponent(t.mac)}&hours=${fetchH}`).catch(() => ({ points: [] }));
-    if (d.starts && d.starts.length) starts = d.starts;
-    return { label: `Taster ${t.letter || "?"}${t.old ? " (früher)" : ""}`, color: TASTER_COLORS[i % TASTER_COLORS.length], points: d.points || [] };
-  }));
-  const pi = await apiGet(`/api/vitals/pi?hours=${fetchH}`).catch(() => ({ nodes: [] }));
+  const chargerRefresh = refreshCharger().catch(() => {});
+  const [series, pi] = await Promise.all([
+    Promise.all(plotted.map(async (t, i) => {
+      const d = await apiGet(`/api/vitals/history?mac=${encodeURIComponent(t.mac)}&hours=${fetchH}`).catch(() => ({ points: [] }));
+      if (d.starts && d.starts.length) starts = d.starts;
+      return { label: `Taster ${t.letter || "?"}${t.old ? " (früher)" : ""}`, color: TASTER_COLORS[i % TASTER_COLORS.length], points: d.points || [] };
+    })),
+    apiGet(`/api/vitals/pi?hours=${fetchH}`).catch(() => ({ nodes: [] })),
+  ]);
   if (!starts.length && pi.starts) starts = pi.starts;
   const piNodes = pi.nodes || [];
-  await refreshCharger().catch(() => {});
+  await chargerRefresh;
   const piSeries = piNodes.map(n => ({ label: n.name, color: PI_COLORS[n.name] || "#0d6efd", points: n.points || [] }));
   chargerSeries = pi.charger?.length
     ? [{ label: "Ladekoffer", color: "#20a4a8", points: pi.charger.map(([ts, temp, humidity]) => [ts, null, null, temp, humidity, null]) }]
@@ -1750,16 +1767,22 @@ async function updateTasterSounds(input) {
   }
 }
 
-async function loadStartcardsFromBackend() {
-  const sc = await apiGet("/api/startcards");
+function applyStartcards(sc) {
   startcards = sc;
   maxLane = Number(sc.max_lane || 0);
-  if (!maxLane || maxLane < 1) maxLane = 10;
-  byId("maxLaneLabel").textContent = String(maxLane);
+  if (sc.synthetic) maxLane = 10;
+  else if (!maxLane || maxLane < 1) maxLane = 10;
+  byId("maxLaneLabel").textContent = sc.synthetic
+    ? `${sc.synthetic_lanes?.length || 0} mit Taster`
+    : String(maxLane);
   updateRunSelect(sc.runs || []);
   renderLanesTable();
   updateStartcardsStatusLine();
   updateSetupPlacement();
+}
+
+async function loadStartcardsFromBackend() {
+  applyStartcards(await apiGet("/api/startcards"));
 }
 
 // Solange kein Lauf geladen ist, stehen die Einrichtungsschritte vorne auf der Stoppuhr-Seite.
@@ -1803,6 +1826,13 @@ function updateStartcardsStatusLine() {
   const ts = startcards.last_fetch_ts ? formatTime(startcards.last_fetch_ts) : "–";
   const src = startcards.source_url ? startcards.source_url : "–";
   if (startcards.synthetic) {
+    const laneCount = startcards.synthetic_lanes?.length || 0;
+    if (!laneCount) {
+      el.textContent = "Demo: Noch keine Bahntaster zugewiesen.";
+      el.classList.remove("text-danger");
+      el.classList.add("text-muted");
+      return;
+    }
     const runCount = startcards.runs?.length || 0;
     const runLabel = runCount === 1 ? "Lauf" : "Läufen";
     el.textContent = `Demo-Daten: ${startcards.rows?.length || 0} fiktive Zeilen in ${runCount} ${runLabel}.`;
@@ -1857,7 +1887,7 @@ function resetAssignments() {
 }
 
 function getSlotForButton(btnId) {
-  for (let b = 1; b <= maxLane; b++) {
+  for (const b of laneNumbersForTable()) {
     if (laneAssignments[b].active === btnId) return { slot: `BAHN ${b}`, role: "bahn-active" };
     if (laneAssignments[b].pending === btnId) return { slot: `BAHN ${b}`, role: "bahn-pending" };
   }
@@ -1927,6 +1957,9 @@ function initSleepControls() {
 
 async function loadButtons() {
   const data = await apiGet("/api/mapping");
+  if (startcards.synthetic) {
+    applyStartcards(await apiGet("/api/startcards"));
+  }
   const entries = [];
   if (data.starter) entries.push({ t: data.starter, role: "starter", lane: null });
   if (data.finish) entries.push({ t: data.finish, role: "finish", lane: null });
@@ -1978,6 +2011,8 @@ async function loadButtons() {
   renderFinishBox();
   renderInfoBox();
   renderLanesTable();
+  renderTestButtons();
+
   byId("tasterLastRefresh").textContent = "Letzte Aktualisierung: " + new Date().toLocaleTimeString();
 }
 
@@ -2480,7 +2515,7 @@ function renderOperatingMode(status) {
     ? `DEMOMODUS · Demolauf ${status.current_label?.replace(/^Demo\s+/i, "") || "1"}`
     : `WETTKAMPF FREIGEGEBEN · ${runState}`;
   byId("operatingModeDescription").textContent = demo
-    ? "Testläufe verwenden eine getrennte Startkarten- und Zeitkopie. Sie verändern keine offiziellen Ergebnisse und werden beim Freigeben verworfen."
+    ? "Für einen Demolauf zuerst den Starter drücken; danach zeigen Starter und Bahntaster die Zeiten. Demo-Läufe werden nicht gewertet und beim Freigeben verworfen."
     : runState === "LAUF AKTIV"
       ? "Die offizielle Zeitmessung läuft. Nicht erreichbare oder nicht bestätigende Taster sind unten aufgeführt."
       : runState === "LAUF ABGESCHLOSSEN"
@@ -2797,7 +2832,12 @@ function renderTestButtons() {
     loadRunStatus().catch(() => {});
   };
   mk("Start", "btn-success", () => press("starter"));
-  for (let b = 1; b <= maxLane; b++) mk("Bahn " + b, "btn-outline-primary", () => press(String(b)));
+  const testLanes = startcards.synthetic
+    ? startcards.synthetic_lanes || []
+    : Array.from({ length: maxLane }, (_, index) => index + 1);
+  for (const lane of testLanes) {
+    mk("Bahn " + lane, "btn-outline-primary", () => press(String(lane)));
+  }
   mk("Messung zurücksetzen", "btn-outline-danger", async () => {
     await apiPost("/api/test/reset-run", {}).catch(() => {});
     byId("testMessage").textContent = "Messung des Server-Laufs zurückgesetzt.";
@@ -2916,6 +2956,29 @@ function rowsForCurrentRun() {
   return (startcards.rows || []).filter(r => String(r["Lauf"] ?? r["lauf"] ?? "").trim() === runStr);
 }
 
+function laneNumbersForTable() {
+  if (!startcards.synthetic) {
+    return Array.from({ length: maxLane }, (_, index) => index + 1);
+  }
+
+  const lanes = new Set(
+    (startcards.synthetic_lanes || [])
+      .map(Number)
+      .filter(lane => Number.isInteger(lane) && lane >= 1 && lane <= maxLane)
+  );
+  for (let lane = 1; lane <= maxLane; lane++) {
+    const assignment = laneAssignments[lane] || {};
+    if (assignment.active || assignment.pending) lanes.add(lane);
+  }
+  for (let lane = 1; lane <= maxLane; lane++) {
+    if (!lanes.has(lane)) {
+      lanes.add(lane);
+      break;
+    }
+  }
+  return [...lanes].sort((a, b) => a - b);
+}
+
 function renderLanesTable() {
   const tbody = byId("bahnenTableBody");
   tbody.innerHTML = "";
@@ -2987,11 +3050,17 @@ function renderLanesTable() {
   const selectedRunKey = String(currentRun) === String(runStatus.current_run)
     ? runStatus.current_key
     : latestAttemptKeyForRun(currentRun);
-  byId("bahnenFooter").textContent = currentRun
-    ? startcards.synthetic
-      ? `Demolauf ${selectedRunKey || currentRun}: ${runRows.length} fiktive Bahnen.`
-      : `Lauf ${selectedRunKey || currentRun}: ${runRows.length} Startkarten-Zeilen (nicht belegte Bahnen sind inaktiv).`
-    : "Keine Laufdaten geladen.";
+  if (!currentRun) {
+    byId("bahnenFooter").textContent = "Keine Laufdaten geladen.";
+  } else if (startcards.synthetic) {
+    const laneCount = startcards.synthetic_lanes?.length || 0;
+    const laneLabel = laneCount === 1 ? "Bahn" : "Bahnen";
+    byId("bahnenFooter").textContent =
+      `Demolauf ${selectedRunKey || currentRun}: ${laneCount} fiktive ${laneLabel} mit Tastern.`;
+  } else {
+    byId("bahnenFooter").textContent =
+      `Lauf ${selectedRunKey || currentRun}: ${runRows.length} Startkarten-Zeilen (nicht belegte Bahnen sind inaktiv).`;
+  }
 
   attachDropTargets();
   updateClocks();
@@ -3354,7 +3423,11 @@ async function init() {
   byId("btnWifiForce").addEventListener("click", forceWifi);
   byId("btnAccountSave").addEventListener("click", saveAccount);
   byId("btnLogout").addEventListener("click", logout);
-  byId("vitals-tab").addEventListener("shown.bs.tab", () => refreshVitals().catch(() => {}));
+  byId("vitals-tab").addEventListener("shown.bs.tab", () => {
+    refreshVitals()
+      .catch(() => {})
+      .finally(() => refreshLongtermVitals().catch(() => {}));
+  });
   byId("sensorAlerts").addEventListener("click", muteAlert);
   byId("chargerAlerts").addEventListener("click", muteAlert);
   byId("vitals-tab").addEventListener("shown.bs.tab", () => refreshSystemStatus().catch(() => {}));
