@@ -5,6 +5,7 @@ Jede Version ist als Git-Tag `vX.Y.Z` markiert und kann in der Weboberfläche un
 
 | Version | Datum | Änderung |
 |---|---|---|
+| v0.47.4 | 2026-12-08 | Ladekoffer-Status und Alarmberechnung außerhalb der Wettkampfsperre verarbeiten, damit langsame Diagnosevorgänge Tastendrücke und Laufwechsel nicht blockieren. |
 | v0.47.3 | 2026-12-08 | Demo-Bahnen auf tatsächlich zugewiesene Bahntaster begrenzen; vollständigen Demoablauf vom Starter bis zum Bahnanschlag ermöglichen, ohne offizielle Ergebnisse zu verändern. Vitaldaten-Seite: Live-Verläufe zuerst laden, Redis nur für den angeforderten Zeitraum lesen und überlappende Aktualisierungen vermeiden. |
 | v0.47.2 | 2026-12-08 | Demo ohne Startkarten: zehn fiktive Bahnen mit stabilen Namen und fortlaufenden Demolaufnummern; zugewiesene Bahntaster bleiben in der Übersicht sichtbar. |
 | v0.47.1 | 2026-12-07 | Taster-Displayabfragen und Laufstatus liefern bei belegter Zustandssperre nach begrenzter Wartezeit `503 state_busy`, statt beim automatischen Laufwechsel unbeschränkt zu blockieren. |

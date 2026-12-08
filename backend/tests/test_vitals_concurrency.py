@@ -300,6 +300,79 @@ class VitalsConcurrencyTests(unittest.TestCase):
                     release.set()
                 self.assertEqual(charger.result(timeout=2)[0], 200)
 
+    def test_slow_charger_alerts_do_not_block_trigger(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        def alerts(*args):
+            entered.set()
+            if not release.wait(3):
+                raise AssertionError("Timed out waiting to release charger alerts")
+            return [], []
+
+        with patch.object(stopwatch, "_system_alert_texts", side_effect=alerts):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                charger = pool.submit(
+                    self.post, "/api/charger", {"mac": "AA:BB:CC:DD:EE:FF", "slots": []}
+                )
+                try:
+                    self.assertTrue(entered.wait(2))
+                    result = self.post(
+                        "/api/triggers",
+                        {"mac": self.macs[0], "ts": stopwatch.now_ms(), "trigger_id": "start"},
+                    )
+                    self.assertEqual(result[0], 200, result)
+                finally:
+                    release.set()
+                self.assertEqual(charger.result(timeout=2)[0], 200)
+
+    def test_slow_charger_status_save_does_not_block_trigger(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        def save_status(*args):
+            entered.set()
+            if not release.wait(3):
+                raise AssertionError("Timed out waiting to release charger status save")
+
+        with patch.object(stopwatch.ladekoffer, "save", side_effect=save_status):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                charger = pool.submit(
+                    self.post, "/api/charger", {"mac": "AA:BB:CC:DD:EE:FF", "slots": []}
+                )
+                try:
+                    self.assertTrue(entered.wait(2))
+                    result = self.post(
+                        "/api/triggers",
+                        {"mac": self.macs[0], "ts": stopwatch.now_ms(), "trigger_id": "start"},
+                    )
+                    self.assertEqual(result[0], 200, result)
+                finally:
+                    release.set()
+                self.assertEqual(charger.result(timeout=2)[0], 200)
+
+    def test_charger_releases_telemetry_lock_when_state_is_busy(self):
+        entered = threading.Event()
+        release = threading.Event()
+
+        def hold_state_lock():
+            with stopwatch._STATE_LOCK:
+                entered.set()
+                if not release.wait(3):
+                    raise AssertionError("Timed out waiting to release state lock")
+
+        payload = {"mac": "AA:BB:CC:DD:EE:FF", "slots": []}
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            holder = pool.submit(hold_state_lock)
+            try:
+                self.assertTrue(entered.wait(2))
+                status, body = self.post("/api/charger", payload)
+                self.assertEqual((status, body["error"]), (503, "state_busy"))
+            finally:
+                release.set()
+            holder.result(timeout=2)
+        self.assertEqual(self.post("/api/charger", payload)[0], 200)
+
     def test_telemetry_timeout_releases_partially_acquired_archive_locks(self):
         entered = threading.Event()
         release = threading.Event()

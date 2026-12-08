@@ -67,7 +67,7 @@ from flask.typing import ResponseReturnValue
 from xml_writer import create_xml_heats
 
 
-APP_VERSION: Final[str] = "0.47.3"
+APP_VERSION: Final[str] = "0.47.4"
 DEFAULT_PORT: Final[int] = 1999  # Since JAuswertung expected this port
 EXIT_ERROR: Final[int] = 1
 STARTER_KEY: Final[str] = "starter"
@@ -601,36 +601,44 @@ def _state_lock_enter() -> Optional[ResponseReturnValue]:
     telemetry_error = _telemetry_locks_enter()
     if telemetry_error is not None:
         return telemetry_error
+    if path == "/api/charger" and request.method == "POST":
+        return None
     if path.startswith("/api/") and not path.startswith(_UNLOCKED_PREFIXES):
-        wait_started = time.monotonic()
-        if not _STATE_LOCK.acquire(timeout=_STATE_LOCK_TIMEOUT_S):
-            waited_ms = (time.monotonic() - wait_started) * 1000
-            with _STATE_LOCK_OWNER_LOCK:
-                owner = dict(_STATE_LOCK_OWNER) if _STATE_LOCK_OWNER else None
-            owner_description = "unbekannt"
-            if owner:
-                owner_age_ms = (time.monotonic() - owner["started"]) * 1000
-                owner_description = (
-                    f"{owner['method']} {owner['path']} seit {owner_age_ms:.0f} ms"
-                )
-            logger.warning(
-                "API-Anfrage wegen belegter Zustandssperre abgelehnt: %s %s "
-                "(Wartezeit %.0f ms; gehalten von %s)",
-                request.method, path, waited_ms, owner_description,
+        return _acquire_state_lock()
+
+
+def _acquire_state_lock() -> Optional[ResponseReturnValue]:
+    path = request.path
+    wait_started = time.monotonic()
+    if not _STATE_LOCK.acquire(timeout=_STATE_LOCK_TIMEOUT_S):
+        waited_ms = (time.monotonic() - wait_started) * 1000
+        with _STATE_LOCK_OWNER_LOCK:
+            owner = dict(_STATE_LOCK_OWNER) if _STATE_LOCK_OWNER else None
+        owner_description = "unbekannt"
+        if owner:
+            owner_age_ms = (time.monotonic() - owner["started"]) * 1000
+            owner_description = (
+                f"{owner['method']} {owner['path']} seit {owner_age_ms:.0f} ms"
             )
-            response = jsonify({
-                "ok": False,
-                "error": "state_busy",
-                "message": "Der Wettkampfzustand ist gerade belegt. Bitte erneut versuchen.",
-            })
-            response.headers["Retry-After"] = "1"
-            return response, 503
-        g.state_locked = True
-        g.state_lock_started = time.monotonic()
-        g.state_lock_wait_ms = (g.state_lock_started - wait_started) * 1000
-        g.state_lock_owner_tracked = _record_state_lock_owner(
-            request.method, path, g.state_lock_started
+        logger.warning(
+            "API-Anfrage wegen belegter Zustandssperre abgelehnt: %s %s "
+            "(Wartezeit %.0f ms; gehalten von %s)",
+            request.method, path, waited_ms, owner_description,
         )
+        response = jsonify({
+            "ok": False,
+            "error": "state_busy",
+            "message": "Der Wettkampfzustand ist gerade belegt. Bitte erneut versuchen.",
+        })
+        response.headers["Retry-After"] = "1"
+        return response, 503
+    g.state_locked = True
+    g.state_lock_started = time.monotonic()
+    g.state_lock_wait_ms = (g.state_lock_started - wait_started) * 1000
+    g.state_lock_owner_tracked = _record_state_lock_owner(
+        request.method, path, g.state_lock_started
+    )
+    return None
 
 
 def _release_state_lock() -> None:
@@ -1710,16 +1718,14 @@ def api_post_charger():
     status["ts"] = now_ms()
     with _measure_step(steps, "kofferstatus"):
         ladekoffer.save(redis_store, status)
+    lock_error = _acquire_state_lock()
+    if lock_error is not None:
+        return lock_error
     try:
         with _measure_step(steps, "zustand_laden"):
             st = load_state()
-        with _measure_step(steps, "alarmstatus"):
-            now = status["ts"]
-            yellow, red = _system_alert_texts(st, now)
-            _store_alert_state(yellow, red, now)
-            reply: dict[str, Any] = {
-                "ok": True, "wake": _wake_config(st), "beep": _beep_config(st, now),
-            }
+        now = status["ts"]
+        reply: dict[str, Any] = {"ok": True, "wake": _wake_config(st)}
         if payload.get("sleep_unassigned") is True:
             grace_s = max(1, _int_setting(st, "shutdown_grace_s", 10))
             sleeping = {
@@ -1782,6 +1788,10 @@ def api_post_charger():
         )
         reply["ota_hold_ms"] = _ota_hold_ms(st)
         _release_state_lock()
+        with _measure_step(steps, "alarmstatus"):
+            yellow, red = _system_alert_texts(st, now)
+            _store_alert_state(yellow, red, now)
+            reply["beep"] = _beep_config(st, now)
         with _measure_step(steps, "ota"):
             ota = charger_firmware.offer(redis_store, str(status.get("fw") or ""))
     except redis.RedisError:
