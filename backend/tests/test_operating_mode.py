@@ -113,6 +113,56 @@ class OperatingModeTests(unittest.TestCase):
         self.assertEqual(self.state["demo_data"]["demo_round"], 2)
         self.assertEqual(self.state["results"], {"official": {"1": "unchanged"}})
 
+    def _set_demo_without_startcards(self):
+        self.state["startcards"] = copy.deepcopy(stopwatch._default_state()["startcards"])
+        self.state["startcards_per_run"] = {}
+        self.state["demo_data"] = stopwatch._new_demo_data(self.state)
+        self.state["demo_data"]["session_id"] = self.state["mode_session_id"]
+
+    def test_demo_without_startcards_exposes_fictional_lanes_and_keeps_assignments(self):
+        self._set_demo_without_startcards()
+
+        startcards = self.client.get("/api/startcards")
+        mapping = self.client.get("/api/mapping")
+        with patch.object(stopwatch, "_maybe_advance_run", return_value=True), patch.object(
+            stopwatch, "_ota_offer_for", return_value={}
+        ), patch.object(stopwatch, "_wifi_offer_for", return_value={}):
+            display = self.client.get("/api/display", query_string={"mac": "BB"})
+
+        self.assertEqual(startcards.status_code, 200)
+        self.assertTrue(startcards.json["synthetic"])
+        self.assertEqual(startcards.json["max_lane"], 10)
+        self.assertEqual(len(startcards.json["rows"]), 10)
+        self.assertEqual(startcards.json["rows"][0]["Name"], "Mustermann, Max")
+        self.assertEqual(mapping.status_code, 200)
+        self.assertEqual(mapping.json["mapping"]["1"]["mac"], "BB")
+        self.assertNotIn(
+            "BB", [taster["mac"] for taster in mapping.json["unmapped_taster"]]
+        )
+        self.assertEqual(display.status_code, 200)
+        self.assertEqual(display.json["role"], "lane")
+        self.assertEqual(display.json["name"], "Max Mustermann")
+        self.assertEqual(display.json["max_lane"], 10)
+
+    def test_synthetic_demo_runs_keep_counting_with_stable_names(self):
+        self._set_demo_without_startcards()
+        view = stopwatch._demo_state_view(copy.deepcopy(self.state))
+
+        stopwatch._advance_run(view)
+        next_view = stopwatch._demo_state_view(copy.deepcopy(self.state))
+        stopwatch._advance_run(next_view)
+
+        demo_data = self.state["demo_data"]
+        self.assertEqual(demo_data["current_run"], 3)
+        self.assertEqual(demo_data["demo_round"], 3)
+        self.assertEqual(demo_data["startcards"]["runs"], [1, 2, 3])
+        self.assertEqual(
+            {card["Name"] for card in demo_data["startcards"]["rows"]},
+            {"Mustermann, Max"},
+        )
+        self.assertEqual(self.state["current_run"], 1)
+        self.assertEqual(self.state["results"], {"official": {"1": "unchanged"}})
+
     def test_manual_preselection_of_occupied_function_confirms_without_timing(self):
         preselect = self.client.post(
             "/api/taster/preselect",

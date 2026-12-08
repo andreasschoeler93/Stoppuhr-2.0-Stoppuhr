@@ -5,6 +5,7 @@ Jede Version ist als Git-Tag `vX.Y.Z` markiert und kann in der Weboberfläche un
 
 | Version | Datum | Änderung |
 |---|---|---|
+| v0.47.2 | 2026-12-08 | Demo ohne Startkarten: zehn fiktive Bahnen mit stabilen Namen und fortlaufenden Demolaufnummern; zugewiesene Bahntaster bleiben in der Übersicht sichtbar. |
 | v0.47.1 | 2026-12-07 | Taster-Displayabfragen und Laufstatus liefern bei belegter Zustandssperre nach begrenzter Wartezeit `503 state_busy`, statt beim automatischen Laufwechsel unbeschränkt zu blockieren. |
 | v0.47.0 | 2026-12-07 | Demo vor dem Wettkampf mit getrennten Zeit- und Ergebnisdaten; Wettkampffreigabe mit Gerätebestätigungen. Taster v0.25.0: manuelle Funktionswahl, WLAN-Dreifachklick und Sitzungskennzeichnung für offline gepufferte Drücke. |
 | v0.46.5 | 2026-12-07 | Verspätete und vorzeitig zugestellte Tastendrücke passiv, unbewertet archivieren; keine Push-Anzeige oder Blockierung von Drücken, Laufwechsel und Wettkampfende. Alte Replay-Sperrmarker werden ignoriert. |

@@ -1802,7 +1802,13 @@ function updateStartcardsStatusLine() {
   const el = byId("startcardsStatus");
   const ts = startcards.last_fetch_ts ? formatTime(startcards.last_fetch_ts) : "–";
   const src = startcards.source_url ? startcards.source_url : "–";
-  if (startcards.error) {
+  if (startcards.synthetic) {
+    const runCount = startcards.runs?.length || 0;
+    const runLabel = runCount === 1 ? "Lauf" : "Läufen";
+    el.textContent = `Demo-Daten: ${startcards.rows?.length || 0} fiktive Zeilen in ${runCount} ${runLabel}.`;
+    el.classList.remove("text-danger");
+    el.classList.add("text-muted");
+  } else if (startcards.error) {
     el.textContent = `Status: Fehler (${startcards.error}). Letzter Versuch: ${ts}. URL: ${src}`;
     el.classList.remove("text-muted");
     el.classList.add("text-danger");
@@ -2982,7 +2988,9 @@ function renderLanesTable() {
     ? runStatus.current_key
     : latestAttemptKeyForRun(currentRun);
   byId("bahnenFooter").textContent = currentRun
-    ? `Lauf ${selectedRunKey || currentRun}: ${runRows.length} Startkarten-Zeilen (nicht belegte Bahnen sind inaktiv).`
+    ? startcards.synthetic
+      ? `Demolauf ${selectedRunKey || currentRun}: ${runRows.length} fiktive Bahnen.`
+      : `Lauf ${selectedRunKey || currentRun}: ${runRows.length} Startkarten-Zeilen (nicht belegte Bahnen sind inaktiv).`
     : "Keine Laufdaten geladen.";
 
   attachDropTargets();

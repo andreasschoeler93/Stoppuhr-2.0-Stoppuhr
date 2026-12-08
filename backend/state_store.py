@@ -11,6 +11,7 @@ from state_models import State
 STATE_KEY: Final[str] = "STATE"
 MODE_DEMO: Final[str] = "demo"
 MODE_OFFICIAL: Final[str] = "official"
+DEMO_LANE_COUNT: Final[int] = 10
 DEMO_DATA_KEYS: Final[tuple[str, ...]] = (
     "results",
     "startcards",
@@ -41,6 +42,41 @@ DEMO_DATA_KEYS: Final[tuple[str, ...]] = (
     "finish_resolution_receipts",
     "replay_pending_run",
 )
+
+
+def demo_startcards_for_run(run: int) -> list[dict[str, str]]:
+    return [
+        {
+            "Lauf": str(run),
+            "Bahn": str(lane),
+            "Startnummer": str(1000 + lane),
+            "Name": "Mustermann, Max",
+            "Disziplin": "100 m Freistil",
+        }
+        for lane in range(1, DEMO_LANE_COUNT + 1)
+    ]
+
+
+def _ensure_demo_startcards(data: dict[str, Any], run: int) -> bool:
+    startcards_per_run = data.get("startcards_per_run") or {}
+    if any(startcards_per_run.values()):
+        return False
+
+    cards = demo_startcards_for_run(run)
+    startcards = copy.deepcopy(data.get("startcards") or {})
+    startcards.update(
+        {
+            "loaded": False,
+            "row_count": len(cards),
+            "rows": cards,
+            "max_lane": DEMO_LANE_COUNT,
+            "runs": [run],
+            "synthetic": True,
+        }
+    )
+    data["startcards"] = startcards
+    data["startcards_per_run"] = {str(run): cards}
+    return True
 
 
 def default_state() -> State:
@@ -104,6 +140,7 @@ def new_demo_data(state: State) -> dict[str, Any]:
     )
     data["current_run"] = available_runs[0] if available_runs else int(state.get("current_run") or 1)
     data["demo_round"] = 1
+    _ensure_demo_startcards(data, int(data["current_run"] or 1))
     return data
 
 
@@ -111,6 +148,12 @@ def demo_state_view(root: State, save: Callable[[State], None]) -> State:
     data = root.get("demo_data")
     if not isinstance(data, dict) or data.get("session_id") != root.get("mode_session_id"):
         data = new_demo_data(root)
+        data["session_id"] = root.get("mode_session_id")
+        root["demo_data"] = data
+        save(root)
+    elif _ensure_demo_startcards(
+        data, int(data.get("current_run") or root.get("current_run") or 1)
+    ):
         data["session_id"] = root.get("mode_session_id")
         root["demo_data"] = data
         save(root)

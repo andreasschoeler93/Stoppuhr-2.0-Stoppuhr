@@ -67,7 +67,7 @@ from flask.typing import ResponseReturnValue
 from xml_writer import create_xml_heats
 
 
-APP_VERSION: Final[str] = "0.47.1"
+APP_VERSION: Final[str] = "0.47.2"
 DEFAULT_PORT: Final[int] = 1999  # Since JAuswertung expected this port
 EXIT_ERROR: Final[int] = 1
 STARTER_KEY: Final[str] = "starter"
@@ -306,16 +306,32 @@ def _stop_lockout_ms(st: State) -> int:
 
 def _advance_run(st: State) -> None:
     if st.get("_demo_root") is not None:
-        available_runs = sorted(
-            int(run) for run, cards in (st.get("startcards_per_run") or {}).items()
-            if str(run).isdigit() and cards
-        )
         current_run = int(st.get("current_run") or 0)
-        if available_runs:
-            later_runs = [run for run in available_runs if run > current_run]
-            st["current_run"] = later_runs[0] if later_runs else available_runs[0]
+        startcards = st.get("startcards") or {}
+        if startcards.get("synthetic"):
+            next_run = current_run + 1
+            cards = state_store.demo_startcards_for_run(next_run)
+            st.setdefault("startcards_per_run", {})[str(next_run)] = cards
+            rows = startcards.setdefault("rows", [])
+            rows.extend(cards)
+            startcards["row_count"] = len(rows)
+            runs = {
+                int(run) for run in startcards.get("runs", [])
+                if str(run).isdigit()
+            }
+            runs.add(next_run)
+            startcards["runs"] = sorted(runs)
+            st["current_run"] = next_run
         else:
-            st["current_run"] = current_run + 1
+            available_runs = sorted(
+                int(run) for run, cards in (st.get("startcards_per_run") or {}).items()
+                if str(run).isdigit() and cards
+            )
+            if available_runs:
+                later_runs = [run for run in available_runs if run > current_run]
+                st["current_run"] = later_runs[0] if later_runs else available_runs[0]
+            else:
+                st["current_run"] = current_run + 1
         st["demo_round"] = int(st.get("demo_round") or 1) + 1
     else:
         st["current_run"] = int(st.get("current_run") or 0) + 1
@@ -1304,8 +1320,8 @@ def _taster_with_vitals(
 
 @app.get("/api/mapping")
 def get_mapping():
-    st = load_state()
-    max_lane = st.get("startcards", {}).get("max_lane", 0)
+    st = _active_state(load_state())
+    max_lane = int(st.get("startcards", {}).get("max_lane", 0) or 0)
     current_mapping = st.get("assignments", {}).get("mapping", {})
 
     tasters = [_taster_with_vitals(t, st.get("vitals", {})) for t in st.get("tasters", [])]
@@ -1344,8 +1360,8 @@ def get_mapping():
 @app.get("/api/assignments/mapping")
 def get_mapping_endpoint():
     """Returns the mapping for all available lanes based on max_lane."""
-    st = load_state()
-    max_lane = st.get("startcards", {}).get("max_lane", 0)
+    st = _active_state(load_state())
+    max_lane = int(st.get("startcards", {}).get("max_lane", 0) or 0)
     current_mapping = st.get("assignments", {}).get("mapping", {})
 
     # Create a complete mapping for all lanes from 1 to max_lane
@@ -2649,7 +2665,7 @@ def api_post_taster():
 
 @app.get("/api/startcards")
 def api_get_startcards() -> ResponseReturnValue:
-    state = load_state()
+    state = _active_state(load_state())
     startcards = state.get("startcards", {})
     return jsonify(
         {
