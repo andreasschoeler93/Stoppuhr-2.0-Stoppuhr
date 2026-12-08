@@ -49,44 +49,36 @@ function setup() {
   return { elements, context };
 }
 
-test("review page shows counts while critical warnings remain outside", () => {
+test("review page counts only unresolved presses", () => {
   const { elements, context } = setup();
-  vm.runInContext("renderPressReviewOverview(0, 0, 0)", context);
+  vm.runInContext("renderPressReviewOverview(0, 0)", context);
   assert.equal(elements.pressReviewBadge.classList.contains("d-none"), true);
-  assert.match(elements.pressReviewSummary.textContent, /Keine vorgemerkten/);
-  vm.runInContext("renderPressReviewOverview(5, 2, 1)", context);
+  assert.equal(elements.pressReviewSummary.textContent, "Keine ungeklärten Tastendrücke.");
+  vm.runInContext("renderPressReviewOverview(2, 1)", context);
   assert.equal(elements.pressReviewBadge.classList.contains("d-none"), false);
-  assert.equal(elements.pressReviewBadge.textContent, "8");
-  assert.equal(elements.pressReviewSummary.textContent, "Tastendrücke prüfen: 5 vorgemerkt, 3 ungeklärt");
-  vm.runInContext("renderPressReviewOverview(0, 0, 0)", context);
+  assert.equal(elements.pressReviewBadge.textContent, "3");
+  assert.equal(elements.pressReviewSummary.textContent, "Tastendrücke prüfen: 3 ungeklärt");
+  vm.runInContext("renderPressReviewOverview(0, 0)", context);
   assert.equal(elements.pressReviewBadge.classList.contains("d-none"), true);
 
   const html = fs.readFileSync(path.join(__dirname, "..", "templates", "index.html"), "utf8");
   const overview = html.slice(html.indexOf('id="pressReview"'), html.indexOf("<!-- TAB: Stoppuhr -->"));
   assert.match(html, /id="press-review-tab"[^>]*data-bs-target="#pressReview"/);
-  for (const id of ["unresolvedLaneAlerts", "unresolvedFinishAlerts", "deferredPressNotice"]) {
+  for (const id of ["unresolvedLaneAlerts", "unresolvedFinishAlerts"]) {
     assert.match(overview, new RegExp(`id="${id}"`));
   }
-  for (const id of ["deferredBufferAlert", "replayPendingAlert", "rejectedTasterAlert"]) {
+  for (const id of ["deferredBufferAlert", "replayPendingAlert", "deferredPressNotice"]) {
+    assert.doesNotMatch(html, new RegExp(`id="${id}"`));
+  }
+  for (const id of ["rejectedTasterAlert"]) {
     assert.doesNotMatch(overview, new RegExp(`id="${id}"`));
     assert.match(html, new RegExp(`id="${id}"`));
   }
 });
 
-test("deferred presses show context and require explicit transfer to review", async () => {
-  const { elements, context } = setup();
-  context.testPresses = [{ item: { mac: "L1", ts: 15000, recv: 16000, lane: "1" },
-    start_context: { before: [{ run_key: "5", ts: 10000 }], after: [] } }];
-  vm.runInContext('renderDeferredPresses(testPresses, null, "revision")', context);
-  const row = elements.deferredPressNotice.children[1];
-  assert.match(row.children[0].textContent, /Bahn 1/);
-  assert.match(row.children[0].textContent, /Vorheriger Start: Lauf 5/);
-  await row.children[1].handlers.click();
-  assert.equal(context.posted.path, "/api/deferred/review");
-  assert.equal(context.posted.body.index, 0);
-  assert.equal(context.posted.body.revision, "revision");
-  vm.runInContext('renderDeferredPresses(testPresses, "5", "revision")', context);
-  assert.equal(elements.deferredPressNotice.children[1].children[1].disabled, true);
+test("passively recorded delayed presses are not rendered as review alerts", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "static", "app.js"), "utf8");
+  assert.doesNotMatch(source, /renderDeferredPresses|\/api\/replay\/resume/);
 });
 
 test("manual lane choices show durations and survive unchanged polling", async () => {

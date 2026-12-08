@@ -156,6 +156,7 @@ class LongtermVitalsTests(unittest.TestCase):
                 self.redis.hashes.clear()
                 self.redis.add_point(MAC, 30_000, 55, 3.7, None, None, -70)
                 self.redis.add_point(MAC, 90_000, 56, 3.8, None, None, -60)
+                self.state["operating_mode"] = stopwatch.MODE_OFFICIAL
                 with patch.object(stopwatch, "now_ms", return_value=60_000):
                     response = self.client.post(
                         "/api/competition/end", json={"shutdown_tasters": shutdown},

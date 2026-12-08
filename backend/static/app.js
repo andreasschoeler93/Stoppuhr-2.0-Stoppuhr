@@ -2168,7 +2168,6 @@ let runStatusPollingEnabled = false;
 let clockUpdateTimer = null;
 let lastUnresolvedFinish = null;
 let lastUnresolvedLane = null;
-let lastDeferredPresses = null;
 let lastParkedPresses = null;
 let laneReviewInputs = new Map();
 let finishReviewInputs = new Map();
@@ -2216,44 +2215,6 @@ function reviewHistory(press) {
   return (press.review_history || []).map(entry =>
     `Zuvor unbewertet dokumentiert: ${entry.note || "ohne Begründung"}.`
   ).join("\n");
-}
-
-function renderDeferredPresses(presses, replayPending, revision) {
-  const signature = JSON.stringify([presses, replayPending, revision]);
-  if (signature === lastDeferredPresses) return;
-  lastDeferredPresses = signature;
-  const box = byId("deferredPressNotice");
-  box.replaceChildren();
-  box.classList.toggle("d-none", !presses.length);
-  if (!presses.length) return;
-  const help = document.createElement("p");
-  help.textContent = `${presses.length} Tastendruck/Drücke vorgemerkt. Sie warten auf den zugehörigen Start. Nur zur manuellen Klärung übernehmen, wenn sie nicht mehr automatisch verarbeitet werden sollen.`;
-  box.append(help);
-  presses.forEach(({ item, start_context }, index) => {
-    const row = document.createElement("div");
-    row.className = "border-top pt-2 mb-2";
-    const label = document.createElement("p");
-    label.style.whiteSpace = "pre-line";
-    label.textContent = `Taster ${item.mac}, Druckzeit ${reviewTimestamp(item.ts)}, bisherige Zuordnung: ${reviewRole(item.lane)}.\n${reviewStartContext({ ts: item.ts, start_context })}\nStartzeiten sind nur Orientierung.`;
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "btn btn-sm btn-outline-dark";
-    button.textContent = "Zur manuellen Klärung";
-    button.disabled = !!replayPending;
-    button.addEventListener("click", async () => {
-      if (!confirm("Diesen Druck zur manuellen Klärung übernehmen? Er wird dabei nicht als Zeit gewertet.")) return;
-      button.disabled = true;
-      try {
-        await apiPost("/api/deferred/review", { index, item, revision });
-        await loadRunStatus();
-      } catch (error) {
-        alert("Übernahme fehlgeschlagen: " + error.message);
-        button.disabled = false;
-      }
-    });
-    row.append(label, button);
-    box.append(row);
-  });
 }
 
 function renderUnresolvedLanes(presses) {
@@ -2497,28 +2458,67 @@ function renderRejectedTasters(rejected) {
     : "";
 }
 
-function renderPressReviewOverview(deferredCount, laneCount, finishCount) {
-  const total = deferredCount + laneCount + finishCount;
+function renderOperatingMode(status) {
+  const demo = status.operating_mode === "demo";
+  const devices = status.mode_tasters || [];
+  const activeRun = status.runs?.[status.current_key];
+  const runState = activeRun?.running
+    ? "LAUF AKTIV"
+    : status.next_run_in_s != null
+      ? "LAUF ABGESCHLOSSEN"
+      : "LAUF BEREIT";
+  const card = byId("operatingModeCard");
+  card.classList.toggle("border-warning", demo);
+  card.classList.toggle("border-danger", !demo);
+  byId("operatingModeTitle").textContent = demo
+    ? `DEMOMODUS · Demolauf ${status.current_label?.replace(/^Demo\s+/i, "") || "1"}`
+    : `WETTKAMPF FREIGEGEBEN · ${runState}`;
+  byId("operatingModeDescription").textContent = demo
+    ? "Testläufe verwenden eine getrennte Startkarten- und Zeitkopie. Sie verändern keine offiziellen Ergebnisse und werden beim Freigeben verworfen."
+    : runState === "LAUF AKTIV"
+      ? "Die offizielle Zeitmessung läuft. Nicht erreichbare oder nicht bestätigende Taster sind unten aufgeführt."
+      : runState === "LAUF ABGESCHLOSSEN"
+        ? "Der Lauf ist abgeschlossen; der nächste Lauf wird automatisch vorbereitet."
+        : "Der nächste offizielle Lauf ist vorbereitet. Nicht erreichbare oder nicht bestätigende Taster sind unten aufgeführt.";
+  byId("btnReleaseCompetition").classList.toggle("d-none", !demo);
+  byId("endCompetitionCard").classList.toggle("d-none", demo);
+  byId("modeTasterStatus").innerHTML = demo
+    ? `<span class="text-warning-emphasis">Demo ist aktiv. ${devices.filter(device => device.online).length} Taster online.</span>`
+    : devices.length
+      ? `<ul class="mb-0 ps-3">${devices.map(device => {
+          const label = device.letter || device.mac || "Taster";
+          const state = device.acknowledged
+            ? "Freigabe bestätigt"
+            : device.online
+              ? "Bestätigung ausstehend"
+              : "offline – übernimmt den Zustand bei Wiederverbindung";
+          const firmware = device.mode_supported
+            ? ""
+            : " · Firmware ohne Moduskennzeichnung; Zeiten dieses Tasters werden nicht übernommen";
+          return `<li>${escapeHtml(label)}: ${state}${firmware ? escapeHtml(firmware) : ""}</li>`;
+        }).join("")}</ul>`
+      : "Noch keine Taster angemeldet.";
+}
+
+function renderPressReviewOverview(laneCount, finishCount) {
+  const total = laneCount + finishCount;
   const badge = byId("pressReviewBadge");
   badge.classList.toggle("d-none", total === 0);
   badge.textContent = total ? String(total) : "";
   byId("pressReviewSummary").textContent = total
-    ? `Tastendrücke prüfen: ${deferredCount} vorgemerkt, ${laneCount + finishCount} ungeklärt`
-    : "Keine vorgemerkten oder ungeklärten Tastendrücke.";
+    ? `Tastendrücke prüfen: ${total} ungeklärt`
+    : "Keine ungeklärten Tastendrücke.";
 }
 
 async function loadRunStatus() {
   const t0 = Date.now();
   runStatus = await apiGet("/api/run-status");
+  renderOperatingMode(runStatus);
   renderUnresolvedFinish(runStatus.unresolved_finish_presses || []);
   renderUnresolvedLanes(runStatus.unresolved_lane_presses || []);
   renderParkedPresses(runStatus.parked_lane_presses || [], runStatus.parked_finish_presses || []);
   renderRejectedTasters(runStatus.rejected_tasters || []);
-  byId("deferredBufferAlert").classList.toggle("d-none", !runStatus.deferred_buffer_full);
-  byId("replayPendingAlert").classList.toggle("d-none", !runStatus.replay_pending_run);
-  renderDeferredPresses(runStatus.deferred_presses || [], runStatus.replay_pending_run, runStatus.deferred_revision);
   renderPressReviewOverview(
-    runStatus.deferred_count || 0,
     (runStatus.unresolved_lane_presses || []).length,
     (runStatus.unresolved_finish_presses || []).length
   );
@@ -3266,16 +3266,42 @@ async function init() {
   };
   byId("btnEndCompetition").addEventListener("click", endCompetition);
   byId("btnEndCompetitionKeepTasters").addEventListener("click", endCompetition);
-  byId("resumeReplay").addEventListener("click", async event => {
-    if (!confirm("Die vorgemerkten Drücke jetzt erneut verarbeiten?")) return;
-    event.currentTarget.disabled = true;
+
+  byId("btnReleaseCompetition").addEventListener("click", async event => {
+    if (runStatus.operating_mode !== "demo") return;
+    const confirmed = window.confirm(
+      "Wettkampf wirklich freigeben?\n\n" +
+      "Der aktuelle Demolauf und alle Demodaten werden verworfen. " +
+      "Ab jetzt werden Tastendrücke als offizielle Wettkampfzeiten erfasst."
+    );
+    if (!confirmed) return;
+
+    const button = event.currentTarget;
+    button.disabled = true;
     try {
-      await apiPost("/api/replay/resume", {});
+      const requestId = globalThis.crypto?.randomUUID
+        ? globalThis.crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      const result = await apiPost("/api/mode/release", {
+        request_id: requestId,
+        expected_session_id: runStatus.mode_session_id
+      });
       await loadRunStatus();
+      const warnings = [];
+      if (result.offline_tasters?.length) {
+        warnings.push(`${result.offline_tasters.length} Taster sind offline.`);
+      }
+      if (result.unsupported_tasters?.length) {
+        warnings.push(`${result.unsupported_tasters.length} Taster benötigen eine Firmware mit Moduskennzeichnung.`);
+      }
+      alert(
+        "Wettkampf freigegeben. Der erste offizielle Lauf ist vorbereitet." +
+        (warnings.length ? `\n\nAchtung: ${warnings.join(" ")}` : "")
+      );
     } catch (error) {
-      alert("Nachverarbeitung fehlgeschlagen: " + error.message);
+      alert("Wettkampf konnte nicht freigegeben werden: " + error.message);
     } finally {
-      event.currentTarget.disabled = false;
+      button.disabled = false;
     }
   });
 

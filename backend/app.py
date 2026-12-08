@@ -1,12 +1,11 @@
 # ----------------------------------------
 # Stoppuhr Webserver
-# Version: v0.45.8
+# Version: v0.47.1
 # Status: stable-beta
 # ----------------------------------------
 
 
 import csv
-import hashlib
 import io
 import json
 import logging
@@ -23,8 +22,7 @@ import urllib.request
 import uuid
 from collections import defaultdict, deque
 from contextlib import contextmanager
-from dataclasses import dataclass
-from typing import Any, Final, Iterator, NotRequired, Optional, TypedDict
+from typing import Any, Final, Iterator, Optional
 
 import archive
 import auth
@@ -41,6 +39,14 @@ import node_names
 import pi_update
 import psutil
 import redis
+import state_store
+from state_models import PressEvent, Startcard as Startcard, State, Taster, UnresolvedFinish, Vital
+from state_store import (
+    DEMO_DATA_KEYS as DEMO_DATA_KEYS,
+    MODE_DEMO,
+    MODE_OFFICIAL,
+    STATE_KEY as STATE_KEY,
+)
 import vitals_history
 import wifi_config
 from flask import (
@@ -58,14 +64,12 @@ from flask import (
 )
 from flask.sessions import SecureCookieSessionInterface
 from flask.typing import ResponseReturnValue
-from werkzeug.exceptions import HTTPException
 from xml_writer import create_xml_heats
 
 
-APP_VERSION: Final[str] = "0.46.4"
+APP_VERSION: Final[str] = "0.47.1"
 DEFAULT_PORT: Final[int] = 1999  # Since JAuswertung expected this port
 EXIT_ERROR: Final[int] = 1
-STATE_KEY: Final[str] = "STATE"
 STARTER_KEY: Final[str] = "starter"
 FINISH_KEY: Final[str] = finish_module.FINISH_KEY
 INFO_KEY: Final[str] = "info"
@@ -120,152 +124,27 @@ logger.setLevel(logging.INFO)
 logger.addHandler(_pi_log_handler)
 
 
-class Vital(TypedDict):
-    battery: float
-    battery_raw: NotRequired[float]
-    temp: float
-    humidity: float
-    ts: int
-    vbat: Optional[float]
-    rssi: Optional[int]
-    fw: Optional[str]
-    uptime_s: Optional[int]
-    ssid: Optional[str]
-    wv: Optional[int]
-    clock_synced: bool
-    clock_sync_age_ms: Optional[int]
-    online_since: NotRequired[int]
-    trigger_rejected: NotRequired[bool]
-    trigger_rejection_seen: NotRequired[bool]
-
-
 TASTER_LETTERS = "ABCDEFGHIJKL"
 
 
-class Taster(TypedDict, total=False):
-    letter: Optional[str]
-    name: str
-    mac: str
-    ts: int
-    stopwatch_ms: Optional[int]
-
-
-class PressEvent(TypedDict):
-    ts: int
-    mac: str
-    trigger_id: NotRequired[str]
-
-
-class UnresolvedFinish(PressEvent):
-    id: str
-    review_history: NotRequired[list[dict[str, Any]]]
-
-
-@dataclass(slots=True)
-class Startcard:
-    startnummer: str
-    name: str
-    nachname: str
-    vorname: str
-    jahrgang: Optional[int]
-    gliederung: str
-    q_gld: str
-    altersklasse: str
-    geschlecht: str
-    bemerkung: str
-    disziplin: str
-    wettkampf: str
-    lauf: int
-    bahn: int
-    runde: str
-
-
-class State(TypedDict):
-    settings: dict[str, str]
-    shutdown_until_ms: int
-    start_locked_until_ms: int
-    startcards: dict[str, Any]
-    tasters: list[Taster]
-    vitals: dict[str, Vital]
-    current_run: int
-    current_attempt: int
-    aborted_attempts: list[str]
-    abort_requests: dict[str, Any]
-    starter_trigger_receipts: dict[str, Any]
-    unresolved_finish_presses: NotRequired[list[UnresolvedFinish]]
-    unresolved_lane_presses: NotRequired[list[dict[str, Any]]]
-    reviewed_lane_presses: NotRequired[list[dict[str, Any]]]
-    ignored_trigger_receipts: NotRequired[dict[str, dict[str, dict[str, Any]]]]
-    replay_pending_run: NotRequired[Optional[str]]
-    finish_resolution_receipts: NotRequired[dict[str, dict[str, Any]]]
-    results: dict[int, Any]
-    assignments: dict[str, Any]
-    # Due to serialization, store run number always as string
-    startcards_per_run: dict[str, list[Startcard]]
-    triggers_per_run: dict[str, dict[str, PressEvent]]  # Maps run to lane to PressEvent
-    charger_manual_wake: Optional[dict[str, Any]]
-    charger_manual_wake_results: list[dict[str, Any]]
-    run_finished_ts: NotRequired[Optional[int]]
-    # Maps attempt key to adopted finish versions (legacy v0.13.2: a single dict)
-    finish_adopted: NotRequired[dict[str, Any]]
-    competition_since_ms: NotRequired[int]
-    finish_per_run: NotRequired[dict[str, list[dict[str, Any]]]]  # Maps attempt key to collected finish presses
-    finish_assign: NotRequired[dict[str, dict[str, int]]]  # Maps attempt key to lane to finish press index
-    finish_parked: NotRequired[dict[str, list[int]]]  # Maps attempt key to parked finish press indices
-    stopped_by_starter: NotRequired[list[str]]  # Attempt keys stopped by the starter
-    starter_stop_ts: NotRequired[dict[str, int]]  # Maps attempt key to starter stop timestamp
-    starter_stop_events: NotRequired[dict[str, dict[str, Any]]]  # Maps attempt key to starter stop press
-    run_done_event_ts: NotRequired[dict[str, int]]  # Maps attempt key to timestamp the run was done
-    start_deviation: NotRequired[dict[str, dict[str, int]]]  # Maps attempt key to lane to deviation in ms
-    prestart_presses: NotRequired[dict[str, dict[str, int]]]  # Maps attempt key to lane to press timestamp
-    deferred_presses: NotRequired[list[dict[str, Any]]]  # Presses waiting for their run to start
-    sleep_until: NotRequired[dict[str, int]]  # Maps taster MAC to sleep end timestamp
-    battery_calibrations: NotRequired[dict[str, dict[str, Any]]]
-
-
 def _default_state() -> State:
-    return {
-        "settings": {
-            "startcards_base_url": "",
-            "startcards_suffix": "/export/CSV/Startkarten.csv",
-            "auto_next_run_s": "10",
-            "stop_lockout_s": "5",
-            "shutdown_grace_s": "10",
-            "starter_is_finish": "0",
-            "low_battery_pct": "10",
-            "low_battery_min": "5",
-            "battery_shutdown_mv": "3300",
-            "battery_zero_mv": "3300",
-            "battery_full_mv": "4000",
-            "taster_sounds": "1",
-        },
-        "shutdown_until_ms": 0,
-        "start_locked_until_ms": 0,
-        "startcards": {
-            "loaded": False,
-            "last_fetch_ts": None,
-            "row_count": 0,
-            "rows": [],
-            "last_error": None,
-            "source_url": None,
-            "max_lane": 0,
-            "runs": [],
-        },
-        "tasters": [],  # Taster melden sich selbst per POST /api/taster an
-        "results": {},
-        "assignments": {"mapping": {}, "pending": {}, "last_update_ts": None},
-        "vitals": {},  # Maps the mac address to the vitals
-        "battery_calibrations": {},
-        "startcards_per_run": defaultdict(list),
-        "triggers_per_run": {},
-        "current_run": 1,
-        "current_attempt": 1,
-        "aborted_attempts": [],
-        "abort_requests": {},
-        "starter_trigger_receipts": {},
-        "charger_manual_wake": None,
-        "charger_manual_wake_results": [],
-    }
+    return state_store.default_state()
+
+
+def _new_demo_data(st: State) -> dict[str, Any]:
+    return state_store.new_demo_data(st)
+
+
+def _demo_state_view(root: State) -> State:
+    return state_store.demo_state_view(root, save_state)
+
+
+def _active_state(root: State) -> State:
+    return state_store.active_state(root, save_state)
+
+
+def _first_available_run(st: State) -> int:
+    return state_store.first_available_run(st)
 
 
 @contextmanager
@@ -283,20 +162,12 @@ def _measure_lock_part(name: str) -> Iterator[None]:
 
 def load_state() -> State:
     with _measure_lock_part("zustand_laden"):
-        state = redis_store.get(STATE_KEY)
-        if state is None:
-            state = _default_state()
-            save_state(state)
-        else:
-            state = json.loads(state)
-
-        return state
+        return state_store.load_state(redis_store, save_state)
 
 
 def save_state(state: State) -> None:
     with _measure_lock_part("zustand_speichern"):
-        redis_store.set(STATE_KEY, json.dumps(state))
-        _notify_state_change()
+        state_store.save_state(redis_store, state, _notify_state_change)
 
 
 def _state_change_token() -> str:
@@ -331,6 +202,35 @@ def _auto_next_delay_ms(st: State) -> int:
         return max(0, int(st.get("settings", {}).get("auto_next_run_s", 10))) * 1000
     except (TypeError, ValueError):
         return 10_000
+
+
+def _mode_taster_status(st: State, now: int) -> list[dict[str, Any]]:
+    acknowledgements = st.get("mode_acknowledgements") or {}
+    vitals = st.get("vitals") or {}
+    session_id = st.get("mode_session_id")
+    notice_id = st.get("release_notice_id")
+    devices = []
+    for taster in st.get("tasters") or []:
+        mac = str(taster.get("mac") or "")
+        vital = vitals.get(mac) or {}
+        ack = acknowledgements.get(mac) or {}
+        last_seen = int(vital.get("ts") or 0)
+        devices.append({
+            "mac": mac,
+            "letter": taster.get("letter"),
+            "name": taster.get("name"),
+            "fw": vital.get("fw") or taster.get("fw"),
+            "mode_supported": int(taster.get("mode_protocol") or 0) >= 1,
+            "online": bool(last_seen and now - last_seen <= TASTER_ONLINE_TIMEOUT_MS),
+            "acknowledged": bool(
+                session_id
+                and notice_id
+                and ack.get("mode_session_id") == session_id
+                and ack.get("release_notice_id") == notice_id
+            ),
+            "acknowledged_ts": ack.get("ts"),
+        })
+    return devices
 
 
 def _is_range_test_taster(st: State, mac: str) -> bool:
@@ -405,42 +305,76 @@ def _stop_lockout_ms(st: State) -> int:
 
 
 def _advance_run(st: State) -> None:
-    st["current_run"] = int(st.get("current_run") or 0) + 1
+    if st.get("_demo_root") is not None:
+        available_runs = sorted(
+            int(run) for run, cards in (st.get("startcards_per_run") or {}).items()
+            if str(run).isdigit() and cards
+        )
+        current_run = int(st.get("current_run") or 0)
+        if available_runs:
+            later_runs = [run for run in available_runs if run > current_run]
+            st["current_run"] = later_runs[0] if later_runs else available_runs[0]
+        else:
+            st["current_run"] = current_run + 1
+        st["demo_round"] = int(st.get("demo_round") or 1) + 1
+    else:
+        st["current_run"] = int(st.get("current_run") or 0) + 1
     st["current_attempt"] = 1
     st["run_finished_ts"] = None
     save_state(st)
 
 
-def _maybe_advance_run(st: State) -> None:
+def _maybe_advance_run(st: State) -> bool:
     """Springt in den naechsten Lauf, wenn der abgeschlossene Lauf lange genug angezeigt wurde."""
     finished = st.get("run_finished_ts")
-    if (finished is not None and not st.get("replay_pending_run")
-            and now_ms() - int(finished) >= _auto_next_delay_ms(st)):
-        # Lesende Routen laufen ohne Sperre; nur das Weiterschalten sperrt und liest neu
+    if finished is not None and now_ms() - int(finished) >= _auto_next_delay_ms(st):
+        method = request.method if has_request_context() else "internal"
+        path = request.path if has_request_context() else "run-advance"
+        wait_started = time.monotonic()
+        if not _STATE_LOCK.acquire(timeout=_STATE_LOCK_TIMEOUT_S):
+            waited_ms = (time.monotonic() - wait_started) * 1000
+            with _STATE_LOCK_OWNER_LOCK:
+                owner = dict(_STATE_LOCK_OWNER) if _STATE_LOCK_OWNER else None
+            owner_description = "unbekannt"
+            if owner:
+                owner_age_ms = (time.monotonic() - owner["started"]) * 1000
+                owner_description = (
+                    f"{owner['method']} {owner['path']} seit {owner_age_ms:.0f} ms"
+                )
+            logger.warning(
+                "Laufwechsel wegen belegter Zustandssperre zurueckgestellt: %s %s "
+                "(Wartezeit %.0f ms; gehalten von %s)",
+                method, path, waited_ms, owner_description,
+            )
+            return False
+
         owner_tracked = False
         lock_started = time.monotonic()
         try:
-            with _STATE_LOCK:
-                lock_started = time.monotonic()
-                method = request.method if has_request_context() else "internal"
-                path = request.path if has_request_context() else "run-advance"
-                owner_tracked = _record_state_lock_owner(method, path, lock_started)
-                fresh = load_state()
-                fresh_finished = fresh.get("run_finished_ts")
-                if (fresh_finished is not None and not fresh.get("replay_pending_run")
-                        and now_ms() - int(fresh_finished) >= _auto_next_delay_ms(fresh)):
-                    _advance_run(fresh)
-                st.clear()
-                st.update(fresh)
+            owner_tracked = _record_state_lock_owner(method, path, lock_started)
+            fresh_root = load_state()
+            fresh = (
+                _demo_state_view(fresh_root)
+                if st.get("_demo_root") is not None
+                else fresh_root
+            )
+            fresh_finished = fresh.get("run_finished_ts")
+            if (fresh_finished is not None
+                    and now_ms() - int(fresh_finished) >= _auto_next_delay_ms(fresh)):
+                _advance_run(fresh)
+            st.clear()
+            st.update(fresh)
         finally:
             held_ms = (time.monotonic() - lock_started) * 1000
             if owner_tracked:
                 _clear_state_lock_owner()
-                if held_ms >= 250:
-                    logger.warning(
-                        "Lang gehaltene Zustandssperre: %s %s (Wartezeit 0 ms; gehalten %.0f ms)",
-                        method, path, held_ms,
-                    )
+            _STATE_LOCK.release()
+            if held_ms >= 250:
+                logger.warning(
+                    "Lang gehaltene Zustandssperre: %s %s (Wartezeit %.0f ms; gehalten %.0f ms)",
+                    method, path, (lock_started - wait_started) * 1000, held_ms,
+                )
+    return True
 
 
 def _parse_attempt_key(key: str) -> Optional[tuple[int, int]]:
@@ -523,6 +457,8 @@ _OPEN_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset({
     ("POST", "/api/triggers"),
     ("GET", "/api/display"),
     ("POST", "/api/display/acknowledge"),
+    ("POST", "/api/mode/ack"),
+    ("POST", "/api/taster/preselect"),
     ("POST", "/api/abort-run"),
     ("POST", "/api/abort-press"),
     ("GET", "/api/firmware/download"),
@@ -973,13 +909,120 @@ def api_set_limits() -> ResponseReturnValue:
     return jsonify({"ok": True, "limits": new_limits})
 
 
+@app.post("/api/mode/release")
+def api_release_competition() -> ResponseReturnValue:
+    root = load_state()
+    payload = request.get_json(force=True, silent=True) or {}
+    request_id = payload.get("request_id")
+    if not isinstance(request_id, str) or not 8 <= len(request_id) <= 64:
+        return jsonify({"ok": False, "error": "Ungueltige Freigabe-ID."}), 400
+
+    if root.get("operating_mode") != MODE_DEMO:
+        if root.get("release_request_id") == request_id:
+            return jsonify({
+                "ok": True,
+                "mode": MODE_OFFICIAL,
+                "mode_session_id": root.get("mode_session_id"),
+                "release_notice_id": root.get("release_notice_id"),
+                "mode_tasters": _mode_taster_status(root, now_ms()),
+                "duplicate": True,
+            })
+        return jsonify({"ok": False, "error": "Der Wettkampf ist bereits freigegeben."}), 409
+
+    expected_session = payload.get("expected_session_id")
+    if expected_session is not None and expected_session != root.get("mode_session_id"):
+        return jsonify({"ok": False, "error": "Der Demozustand hat sich inzwischen geaendert."}), 409
+
+    now = now_ms()
+    root.update({
+        "triggers_per_run": {},
+        "finish_per_run": {},
+        "finish_assign": {},
+        "finish_parked": {},
+        "finish_adopted": {},
+        "results": {},
+        "aborted_attempts": [],
+        "abort_requests": {},
+        "starter_trigger_receipts": {},
+        "starter_stop_events": {},
+        "stopped_by_starter": [],
+        "starter_stop_ts": {},
+        "run_done_event_ts": {},
+        "start_deviation": {},
+        "prestart_presses": {},
+        "deferred_presses": [],
+        "start_locked_until_ms": 0,
+        "unresolved_finish_presses": [],
+        "unresolved_lane_presses": [],
+        "reviewed_lane_presses": [],
+        "ignored_trigger_receipts": {},
+        "finish_resolution_receipts": {},
+        "replay_pending_run": None,
+        "current_run": _first_available_run(root),
+        "current_attempt": 1,
+        "run_finished_ts": None,
+        "operating_mode": MODE_OFFICIAL,
+        "mode_session_id": uuid.uuid4().hex,
+        "release_notice_id": uuid.uuid4().hex,
+        "mode_protocol_enforced": True,
+        "mode_acknowledgements": {},
+        "release_request_id": request_id,
+        "competition_since_ms": now,
+        "shutdown_until_ms": 0,
+    })
+    root.pop("demo_data", None)
+    save_state(root)
+    logger.warning(
+        "Wettkampf freigegeben: session=%s notice=%s tasters=%d",
+        root["mode_session_id"], root["release_notice_id"], len(root.get("tasters") or []),
+    )
+    mode_tasters = _mode_taster_status(root, now)
+    return jsonify({
+        "ok": True,
+        "mode": MODE_OFFICIAL,
+        "mode_session_id": root["mode_session_id"],
+        "release_notice_id": root["release_notice_id"],
+        "mode_tasters": mode_tasters,
+        "offline_tasters": [item["mac"] for item in mode_tasters if not item["online"]],
+        "unsupported_tasters": [item["mac"] for item in mode_tasters if not item["mode_supported"]],
+    })
+
+
+@app.post("/api/mode/ack")
+def api_acknowledge_mode() -> ResponseReturnValue:
+    payload = request.get_json(force=True, silent=True) or {}
+    mac = str(payload.get("mac") or "").strip()
+    session_id = payload.get("mode_session_id")
+    notice_id = payload.get("release_notice_id")
+    if not mac or not isinstance(session_id, str) or not isinstance(notice_id, str):
+        return jsonify({"ok": False, "error": "Ungueltige Modusbestaetigung."}), 400
+
+    root = load_state()
+    if (
+        root.get("operating_mode") != MODE_OFFICIAL
+        or session_id != root.get("mode_session_id")
+        or notice_id != root.get("release_notice_id")
+    ):
+        return jsonify({"ok": False, "error": "Die Freigabemeldung ist nicht mehr aktuell."}), 409
+    if not any(taster.get("mac") == mac for taster in root.get("tasters") or []):
+        return jsonify({"ok": False, "error": "Taster ist nicht angemeldet."}), 404
+
+    root.setdefault("mode_acknowledgements", {})[mac] = {
+        "mode_session_id": session_id,
+        "release_notice_id": notice_id,
+        "ts": now_ms(),
+    }
+    save_state(root)
+    return jsonify({"ok": True})
+
+
 @app.post("/api/competition/end")
 def api_end_competition() -> ResponseReturnValue:
     st = load_state()
-    if st.get("replay_pending_run"):
+    if st.get("operating_mode") == MODE_DEMO:
         return jsonify({
             "ok": False,
-            "error": "Unterbrochene Nachverarbeitung zuerst fortsetzen.",
+            "error": "Im Demomodus gibt es keinen Wettkampf zu beenden.",
         }), 409
     payload = request.get_json(force=True, silent=True) or {}
     shutdown_tasters = payload.get("shutdown_tasters", True)
@@ -1067,6 +1110,14 @@ def api_end_competition() -> ResponseReturnValue:
     st["finish_resolution_receipts"] = {}
     st["replay_pending_run"] = None
     st["run_finished_ts"] = None
+    st["operating_mode"] = MODE_DEMO
+    st["mode_session_id"] = uuid.uuid4().hex
+    st["release_notice_id"] = None
+    st["mode_protocol_enforced"] = False
+    st["mode_acknowledgements"] = {}
+    st.pop("release_request_id", None)
+    st["demo_data"] = _new_demo_data(st)
+    st["demo_data"]["session_id"] = st["mode_session_id"]
     save_state(st)
     _write_heats_xml(st)
     return jsonify(
@@ -1171,7 +1222,7 @@ def api_archive_delete(cid: str) -> ResponseReturnValue:
 
 @app.get("/api/runs")
 def api_get_runs():
-    st = load_state()
+    st = _active_state(load_state())
     return jsonify(st["current_run"])
 
 
@@ -1464,6 +1515,56 @@ def api_post_assign():
 
     save_state(st)
     return jsonify({"ok": True, "mapping": current_mapping})
+
+
+@app.post("/api/taster/preselect")
+def api_taster_preselect() -> ResponseReturnValue:
+    root = load_state()
+    payload = request.get_json(force=True, silent=True) or {}
+    mac = str(payload.get("mac") or "").strip()
+    lane_key = str(payload.get("lane") or "").strip().lower()
+    request_mode = payload.get("mode")
+    request_session = payload.get("mode_session_id")
+    if not mac or not lane_key:
+        return jsonify({"ok": False, "error": "Taster und Funktion muessen angegeben sein."}), 400
+    if (
+        request_mode not in (None, root.get("operating_mode", MODE_OFFICIAL))
+        or request_session not in (None, root.get("mode_session_id"))
+        or (
+            root.get("mode_protocol_enforced")
+            and (request_mode != root.get("operating_mode") or request_session != root.get("mode_session_id"))
+        )
+    ):
+        return jsonify({"ok": False, "error": "Der Betriebszustand hat sich inzwischen geaendert."}), 409
+    valid_lane = lane_key in (STARTER_KEY, FINISH_KEY, INFO_KEY) or (
+        lane_key.isdigit() and 1 <= int(lane_key) <= INFO_LANES_MAX
+    )
+    if not valid_lane:
+        return jsonify({"ok": False, "error": "Unbekannte Tasterfunktion."}), 400
+    if lane_key == INFO_KEY and os.environ.get("ROLLE") == "bad":
+        return jsonify({"ok": False, "error": "Der Info-Taster kann nur dem Koffer-Pi zugeordnet werden."}), 400
+    if not any(taster.get("mac") == mac for taster in root.get("tasters") or []):
+        return jsonify({"ok": False, "error": "Taster ist nicht angemeldet."}), 404
+
+    assignments = root.setdefault("assignments", {"mapping": {}, "pending": {}})
+    mapping = assignments.setdefault("mapping", {})
+    pending = assignments.setdefault("pending", {})
+    if mac in mapping.values():
+        return jsonify({"ok": False, "error": "Taster hat bereits eine Funktion."}), 409
+    existing_pending = next((role for role, value in pending.items() if value == mac), None)
+    if existing_pending == lane_key:
+        return jsonify({"ok": True, "pending": True, "lane": lane_key})
+    if existing_pending is not None:
+        return jsonify({"ok": False, "error": "Fuer diesen Taster ist bereits eine Funktion vorgemerkt."}), 409
+    if lane_key in pending and pending[lane_key] != mac:
+        return jsonify({"ok": False, "error": "Fuer diese Funktion ist bereits ein Taster vorgemerkt."}), 409
+    if _run_in_progress(_active_state(root)):
+        return jsonify({"ok": False, "error": "Funktion kann erst nach Laufende vorgemerkt werden."}), 409
+
+    pending[lane_key] = mac
+    assignments["last_update_ts"] = now_ms()
+    save_state(root)
+    return jsonify({"ok": True, "pending": True, "lane": lane_key})
 
 
 @app.get("/api/vitals")
@@ -2514,11 +2615,23 @@ def api_post_taster():
         "ts": int(payload.get("ts", now_ms())),
         "stopwatch_ms": payload.get("stopwatch_ms"),
     }
+    if isinstance(payload.get("fw"), str):
+        entry["fw"] = payload["fw"][:24]
+    try:
+        mode_protocol = int(payload.get("mode_protocol", 0))
+    except (TypeError, ValueError):
+        mode_protocol = 0
+    if mode_protocol > 0:
+        entry["mode_protocol"] = mode_protocol
     # Bekannte MAC: Eintrag aktualisieren statt zu duplizieren
     for existing in st["tasters"]:
         if existing.get("mac") == entry["mac"]:
             existing["name"] = entry["name"]
             existing["ts"] = entry["ts"]
+            if "fw" in entry:
+                existing["fw"] = entry["fw"]
+            if "mode_protocol" in entry:
+                existing["mode_protocol"] = entry["mode_protocol"]
             entry = existing
             break
     else:
@@ -2656,6 +2769,10 @@ def api_reload_startcards() -> tuple[ResponseReturnValue, int]:
             }
         )
         state["startcards_per_run"] = startcards_per_run
+        if state.get("operating_mode") == MODE_DEMO:
+            state["mode_session_id"] = uuid.uuid4().hex
+            state["demo_data"] = _new_demo_data(state)
+            state["demo_data"]["session_id"] = state["mode_session_id"]
         save_state(state)
 
         return jsonify(
@@ -3308,24 +3425,17 @@ def _finish_or_review(
 ) -> ResponseReturnValue:
     start = ((st.get("triggers_per_run") or {}).get(run_key) or {}).get(STARTER_KEY)
     if start and ts <= int(start["ts"]) and _late_finish_candidates(st, ts, mac):
-        pending = st.setdefault("unresolved_finish_presses", [])
-        if len(pending) >= DEFERRED_MAX_COUNT:
-            raise DeferredBufferFull()
-        item: UnresolvedFinish = {"id": uuid.uuid4().hex, "mac": mac, "ts": ts}
-        if isinstance(trigger_id, str) and 0 < len(trigger_id) <= 64:
-            item["trigger_id"] = trigger_id
-        pending.append(item)
-        save_state(st)
-        logger.warning(
-            "Verspaeteter Zieleinlaufdruck muss manuell zugeordnet werden: mac=%r ts=%s", mac, ts
+        _defer_press(
+            st, mac, ts, trigger_id, lane=FINISH_KEY, reason="late_finish_candidate"
         )
-        return jsonify({"ok": True, "reason": "manual_review", "id": item["id"]})
+        save_state(st)
+        return jsonify({"ok": True, "deferred": True, "reason": "late_finish_candidate"})
     return _record_finish_press(st, run_key, mac, ts, trigger_id, persist=persist)
 
 
 @app.post("/api/finish/resolve")
 def api_resolve_finish() -> ResponseReturnValue:
-    st = load_state()
+    st = _active_state(load_state())
     payload = request.get_json(force=True, silent=True) or {}
     item_id = payload.get("id")
     run_key = payload.get("run_key")
@@ -3462,7 +3572,7 @@ def api_post_finish_assign():
     Nur zum Vergleichen: die Bahnzeit des Laufs aendert sich dadurch nicht (siehe /api/finish/transfer).
     Payload: { "run_key": "3", "lane": "2" | "park", "index": 0 | null }
     """
-    st = load_state()
+    st = _active_state(load_state())
     payload = request.get_json(force=True, silent=True) or {}
     run_key = str(payload.get("run_key") or "")
     lane = str(payload.get("lane") or "")
@@ -3516,7 +3626,7 @@ def api_post_finish_transfer():
     Die Version geht in die Ergebnisdatei fuer JAuswertung; die Bahnzeiten des Versuchs bleiben unveraendert.
     Payload: { "run_key", "undo": true (= zuletzt uebertragene Version zuruecknehmen) }
     """
-    st = load_state()
+    st = _active_state(load_state())
     payload = request.get_json(force=True, silent=True) or {}
     run_key = str(payload.get("run_key") or "")
     parsed = _parse_attempt_key(run_key)
@@ -3551,43 +3661,27 @@ def api_post_finish_transfer():
     return jsonify({"ok": True, "label": _attempt_key(parsed[0], versions[-1]["attempt"]) if versions else None})
 
 
-DEFERRED_MAX_COUNT: Final[int] = 200
-
-
-class DeferredBufferFull(Exception):
-    pass
-
-
-@app.errorhandler(DeferredBufferFull)
-def _deferred_buffer_full(_error: DeferredBufferFull) -> ResponseReturnValue:
-    logger.error("Vormerkpuffer voll: Tastendruck nicht angenommen; Taster muss erneut senden")
-    response = jsonify(
-        {
-            "ok": False,
-            "error": "deferred_buffer_full",
-            "message": "Vormerkpuffer voll. Wettkampf unterbrechen und Druecke pruefen.",
-        }
-    )
-    response.headers["Retry-After"] = "1"
-    return response, 503
+PRESS_REVIEW_MAX_COUNT: Final[int] = 200
 
 
 def _defer_press(
-    st: State, mac: str, raw_ts: Any, trigger_id: Any = None, *, lane: Optional[str] = None,
+    st: State,
+    mac: str,
+    raw_ts: Any,
+    trigger_id: Any = None,
+    *,
+    lane: Optional[str] = None,
+    reason: Optional[str] = None,
 ) -> None:
-    """Merkt einen Druck vor, der vor dem passenden Start eintrifft (Zustellung ohne Pi nachgeholt).
-
-    Jeder Taster hat seine eigene Warteschlange; nach einem Pi-Ausfall kann der Stopp einer Bahn
-    vor dem Start des Starters ankommen. Er wird nach dem Start nach Zeitstempel eingeordnet.
-    """
+    """Speichert einen verspäteten oder vorzeitig zugestellten Druck nur für das Archiv."""
     kept = list(st.get("deferred_presses") or [])
-    if len(kept) >= DEFERRED_MAX_COUNT:
-        raise DeferredBufferFull()
     item = {"mac": mac, "ts": raw_ts, "recv": now_ms(), "deferred_id": uuid.uuid4().hex}
     if lane is None:
         lane = _lane_for_mac(st, mac)
     if lane is not None:
         item["lane"] = lane
+    if reason is not None:
+        item["reason"] = reason
     if isinstance(trigger_id, str) and 0 < len(trigger_id) <= 64:
         item["trigger_id"] = trigger_id
     kept.append(item)
@@ -3626,37 +3720,21 @@ def _ignored_press(
     return jsonify(response)
 
 
-def _review_lane_press(st: State, item: dict[str, Any], reason: str) -> ResponseReturnValue:
-    pending = st.setdefault("unresolved_lane_presses", [])
-    if len(pending) >= DEFERRED_MAX_COUNT:
-        raise DeferredBufferFull()
-    entry = {
-        "id": uuid.uuid4().hex,
-        "mac": item["mac"],
-        "ts": int(item["ts"]),
-        "reason": reason,
-        "original_lane": item.get("lane"),
-        "review_run_key": _attempt_key(
-            int(st.get("current_run") or 0), int(st.get("current_attempt") or 1)
-        ) if st.get("current_run") else None,
-    }
-    if isinstance(item.get("trigger_id"), str) and 0 < len(item["trigger_id"]) <= 64:
-        entry["trigger_id"] = item["trigger_id"]
-    if "recv" in item:
-        entry["recv"] = item["recv"]
-    if "deferred_id" in item:
-        entry["deferred_id"] = item["deferred_id"]
-    pending.append(entry)
-    save_state(st)
-    logger.warning(
-        "Bahndruck muss manuell geprueft werden: mac=%r ts=%s rolle=%r lauf=%s grund=%s",
-        entry["mac"],
-        entry["ts"],
-        entry["original_lane"],
-        entry["review_run_key"],
-        reason,
+def _passive_press_archive(st: State, item: dict[str, Any], reason: str) -> ResponseReturnValue:
+    _defer_press(
+        st,
+        str(item["mac"]),
+        item["ts"],
+        item.get("trigger_id"),
+        lane=item.get("lane"),
+        reason=reason,
     )
-    return jsonify({"ok": True, "reason": "manual_lane_review", "id": entry["id"]})
+    save_state(st)
+    logger.info(
+        "Verspaeteter Tastendruck passiv archiviert: mac=%r ts=%s rolle=%r grund=%s",
+        item["mac"], item["ts"], item.get("lane"), reason,
+    )
+    return jsonify({"ok": True, "deferred": True, "reason": reason})
 
 
 def _lane_review_candidates(st: State, ts: int) -> list[dict[str, Any]]:
@@ -3691,34 +3769,17 @@ def _review_start_context(st: State, ts: int) -> dict[str, list[dict[str, Any]]]
     }
 
 
-def _deferred_revision(pending: list[dict[str, Any]]) -> str:
-    return hashlib.sha256(json.dumps(pending, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 @app.post("/api/deferred/review")
 def api_review_deferred() -> ResponseReturnValue:
-    st = load_state()
-    payload = request.get_json(force=True, silent=True) or {}
-    if not isinstance(payload, dict):
-        return jsonify({"ok": False, "error": "Ungueltige Anfrage."}), 400
-    if st.get("replay_pending_run"):
-        return jsonify({"ok": False, "error": "Nachverarbeitung zuerst fortsetzen."}), 409
-    index = payload.get("index")
-    item = payload.get("item")
-    pending = st.get("deferred_presses") or []
-    if (
-        payload.get("revision") != _deferred_revision(pending)
-        or isinstance(index, bool) or not isinstance(index, int) or index < 0
-        or index >= len(pending) or not isinstance(item, dict) or pending[index] != item
-    ):
-        return jsonify({"ok": False, "error": "Vormerkung hat sich geändert. Bitte neu prüfen."}), 409
-    st["deferred_presses"] = pending[:index] + pending[index + 1:]
-    return _review_lane_press(st, item, "deferred_manual_review")
+    return jsonify({
+        "ok": False,
+        "error": "Vorgemerkte Druecke bleiben unbewertet und werden nur archiviert.",
+    }), 410
 
 
 @app.post("/api/lane-review/resolve")
 def api_resolve_lane_review() -> ResponseReturnValue:
-    st = load_state()
+    st = _active_state(load_state())
     payload = request.get_json(force=True, silent=True) or {}
     item_id = payload.get("id")
     action = payload.get("action")
@@ -3841,7 +3902,7 @@ def api_resolve_lane_review() -> ResponseReturnValue:
 
 @app.post("/api/press-review/reopen")
 def api_reopen_press_review() -> ResponseReturnValue:
-    st = load_state()
+    st = _active_state(load_state())
     payload = request.get_json(force=True, silent=True) or {}
     if not isinstance(payload, dict):
         return jsonify({"ok": False, "error": "Ungueltige Anfrage."}), 400
@@ -3867,7 +3928,7 @@ def api_reopen_press_review() -> ResponseReturnValue:
         return jsonify({"ok": False, "error": "Druck nicht gefunden oder bereits geklaert."}), 409
     if record.get("action") != "park" or record.get("park_token") != token:
         return jsonify({"ok": False, "error": "Der dokumentierte Druck hat sich geaendert."}), 409
-    if len(pending) >= DEFERRED_MAX_COUNT:
+    if len(pending) >= PRESS_REVIEW_MAX_COUNT:
         return jsonify({
             "ok": False, "error": "Zu viele offene Druecke. Bitte zuerst andere klaeren.",
         }), 409
@@ -3900,60 +3961,15 @@ def api_reopen_press_review() -> ResponseReturnValue:
     return jsonify({"ok": True})
 
 
-def _replay_deferred(st: State) -> None:
-    """Spielt vorgemerkte Druecke nach einem Start in Zeitreihenfolge ein."""
-    pending = sorted(st.get("deferred_presses") or [], key=lambda d: int(d["ts"]))
-    for d in pending:
-        remaining = list(st.get("deferred_presses") or [])
-        if d not in remaining:
-            continue
-        remaining.remove(d)
-        st["deferred_presses"] = remaining
-        replay_payload = {"mac": d["mac"], "ts": d["ts"]}
-        if "trigger_id" in d:
-            replay_payload["trigger_id"] = d["trigger_id"]
-        original_lane = d.get("lane")
-        if original_lane and _lane_for_mac(st, d["mac"]) != original_lane:
-            _review_lane_press(st, d, "role_changed")
-            continue
-        try:
-            result = app.make_response(_handle_trigger(st, replay_payload, replay=True))
-        except HTTPException as exc:
-            if not 400 <= (exc.code or 500) < 500:
-                raise
-            result = app.make_response(exc)
-        if 400 <= result.status_code < 500:
-            _review_lane_press(st, d, f"replay_http_{result.status_code}")
-            continue
-        if result.status_code >= 400:
-            logger.error(
-                "Vorgemerkter Tastendruck konnte nicht verarbeitet werden: mac=%r ts=%s HTTP %s",
-                d["mac"], d["ts"], result.status_code,
-            )
-            raise RuntimeError("Vorgemerkter Tastendruck konnte nicht verarbeitet werden")
-        save_state(st)
-
-
-def _resume_pending_replay(st: State, run_key: str) -> None:
-    if run_key in (st.get("run_done_event_ts") or {}):
-        _write_heats_xml(st)
-    _replay_deferred(st)
-    st["replay_pending_run"] = None
-    save_state(st)
-
-
 @app.post("/api/replay/resume")
 def api_resume_replay() -> ResponseReturnValue:
-    st = load_state()
-    run_key = st.get("replay_pending_run")
-    if not run_key or not ((st.get("triggers_per_run") or {}).get(run_key) or {}).get(STARTER_KEY):
-        return jsonify({"ok": False, "error": "Keine fortsetzbare Nachverarbeitung gefunden."}), 409
-    _resume_pending_replay(st, run_key)
-    logger.warning("Nachverarbeitung von Lauf %s manuell fortgesetzt", run_key)
-    return jsonify({"ok": True, "run_key": run_key})
+    st = _active_state(load_state())
+    st["replay_pending_run"] = None
+    save_state(st)
+    return jsonify({"ok": True, "passive": True})
 
 
-def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
+def _handle_trigger(st: State, payload: dict[str, Any]):
     """
     Records a taster press for the CURRENT run.
 
@@ -3963,8 +3979,7 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
     Response:
       { ok: true, press: {ts, run, mac} }
     """
-    if not replay:
-        _maybe_advance_run(st)
+    _maybe_advance_run(st)
 
     mac = payload.get("mac")
     # Testbetrieb: Taster-Druck ohne echten Taster fuer eine Bahn/den Starter ausloesen
@@ -3990,8 +4005,6 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
             return jsonify({"ok": True, "ignored": True, "reason": "range_test"})
         lane = _lane_for_mac(st, mac_norm)
     if lane is None:
-        if replay:
-            return jsonify({"ok": False, "error": "deferred role missing"}), 400
         swapped = _try_pending_swap(st, mac_norm)
         if swapped == "waiting":
             return jsonify({"ok": True, "ignored": True, "reason": "swap_waiting_for_run_end"})
@@ -4004,9 +4017,7 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
 
     if lane == STARTER_KEY:
         previous = (st.get("triggers_per_run") or {}).get(current_key, {}).get(STARTER_KEY)
-        if (previous and previous.get("mac") == mac_norm and int(previous["ts"]) == ts_val
-                and st.get("replay_pending_run") == current_key and not replay):
-            _resume_pending_replay(st, current_key)
+        if previous and previous.get("mac") == mac_norm and int(previous["ts"]) == ts_val:
             return jsonify({
                 "ok": True,
                 "press": {
@@ -4017,8 +4028,11 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
 
     if lane == FINISH_KEY:
         started = (st.get("triggers_per_run") or {}).get(current_key, {}).get(STARTER_KEY)
-        if not started and not replay and test_lane is None and payload.get("ts") is not None:
-            _defer_press(st, mac_norm, ts_val, payload.get("trigger_id"))
+        if not started and test_lane is None and payload.get("ts") is not None:
+            _defer_press(
+                st, mac_norm, ts_val, payload.get("trigger_id"),
+                lane=lane, reason="run_not_started",
+            )
             save_state(st)
             return jsonify({"ok": True, "deferred": True, "reason": "run_not_started"})
         return _finish_or_review(st, current_key, mac_norm, ts_val, payload.get("trigger_id"))
@@ -4081,7 +4095,8 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
                 raw_ts = int(late_press["ts"])
                 old_presses[late_lane] = None
                 _defer_press(
-                    st, late_press["mac"], raw_ts, late_press.get("trigger_id"), lane=late_lane
+                    st, late_press["mac"], raw_ts, late_press.get("trigger_id"),
+                    lane=late_lane, reason="next_run_not_started",
                 )
             st["triggers_per_run"][current_key] = old_presses
             stopped = set(st.get("stopped_by_starter") or [])
@@ -4107,12 +4122,14 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
     triggers_per_run.setdefault(current_key, {})
     if lane != STARTER_KEY and test_lane is None and lane not in lanes_in_run:
         started = triggers_per_run[current_key].get(STARTER_KEY)
-        if not replay and payload.get("ts") is not None and (
+        if payload.get("ts") is not None and (
             st.get("run_finished_ts") is not None or not started
         ):
-            _defer_press(st, mac_norm, ts_val, payload.get("trigger_id"), lane=lane)
-            save_state(st)
             reason = "next_run_not_started" if started else "run_not_started"
+            _defer_press(
+                st, mac_norm, ts_val, payload.get("trigger_id"), lane=lane, reason=reason,
+            )
+            save_state(st)
             return jsonify({"ok": True, "deferred": True, "reason": reason})
         if started and ts_val < int(started["ts"]) - START_DEVIATION_WINDOW_MS:
             for key, presses in triggers_per_run.items():
@@ -4124,13 +4141,13 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
                 if int(previous_start["ts"]) < ts_val and (
                     not previous_cards or any(str(card.get("Bahn")) == lane for card in previous_cards)
                 ):
-                    return _review_lane_press(st, {
+                    return _passive_press_archive(st, {
                         "mac": mac_norm, "ts": ts_val, "lane": lane,
                         "trigger_id": payload.get("trigger_id"),
                     }, "before_current_start")
         if started and lanes_in_run:
             return _ignored_press(st, payload, "empty_lane", current_key)
-        return _review_lane_press(st, {
+        return _passive_press_archive(st, {
             "mac": mac_norm, "ts": ts_val, "lane": lane,
             "trigger_id": payload.get("trigger_id"),
         }, "lane_not_in_run")
@@ -4153,7 +4170,8 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
             raw_ts = int(late_press["ts"])
             triggers_per_run[current_key][late_lane] = None
             _defer_press(
-                st, late_press["mac"], raw_ts, late_press.get("trigger_id"), lane=late_lane
+                st, late_press["mac"], raw_ts, late_press.get("trigger_id"),
+                lane=late_lane, reason="next_run_not_started",
             )
         st["triggers_per_run"] = triggers_per_run
         stop_response = {"ok": True, "stopped": True, "run_key": current_key}
@@ -4173,8 +4191,10 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
         # Kurz vor dem Start gemerkt, damit die Startabweichung spaeter berechnet werden kann
         if lane in lanes_in_run:
             if test_lane is None and payload.get("ts") is not None:
-                # Der Start kann noch kommen (Zustellung nach Pi-Ausfall): nach dem Start einordnen
-                _defer_press(st, mac_norm, int(payload["ts"]), payload.get("trigger_id"))
+                _defer_press(
+                    st, mac_norm, int(payload["ts"]), payload.get("trigger_id"),
+                    lane=lane, reason="run_not_started",
+                )
                 save_state(st)
                 return jsonify({"ok": True, "deferred": True, "reason": "run_not_started"})
             pre = st.setdefault("prestart_presses", {}).setdefault(current_key, {})
@@ -4185,7 +4205,10 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
     if lane != STARTER_KEY and test_lane is None and lane in lanes_in_run and st.get("run_finished_ts") is not None:
         stop_ts = (st.get("starter_stop_ts") or {}).get(current_key)
         if triggers_per_run[current_key].get(lane) or (stop_ts is not None and ts_val > int(stop_ts)):
-            _defer_press(st, mac_norm, int(payload.get("ts", ts_val)), payload.get("trigger_id"))
+            _defer_press(
+                st, mac_norm, int(payload.get("ts", ts_val)), payload.get("trigger_id"),
+                lane=lane, reason="next_run_not_started",
+            )
             save_state(st)
             return jsonify({"ok": True, "deferred": True, "reason": "next_run_not_started"})
     # Stopp-Sperre: Bahn-Signale kurz nach dem Start werden ignoriert (z. B. Fehlausloesungen)
@@ -4205,7 +4228,7 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
                 p.get(STARTER_KEY) and int(p[STARTER_KEY]["ts"]) < ts_val
                 for key, p in (st.get("triggers_per_run") or {}).items() if key != current_key
             ):
-                return _review_lane_press(st, {
+                return _passive_press_archive(st, {
                     "mac": mac_norm, "ts": ts_val, "lane": lane,
                     "trigger_id": payload.get("trigger_id"),
                 }, "before_current_start")
@@ -4227,7 +4250,10 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
         if lane != STARTER_KEY and test_lane is None and payload.get("ts") is not None \
                 and ts_val - first_ts > START_DEVIATION_WINDOW_MS:
             # Zweiter Druck dieser Bahn viel spaeter: gehoert zum naechsten Lauf, dessen Starter-Stopp/Start fehlt noch
-            _defer_press(st, mac_norm, int(payload["ts"]), payload.get("trigger_id"))
+            _defer_press(
+                st, mac_norm, int(payload["ts"]), payload.get("trigger_id"),
+                lane=lane, reason="next_run_not_started",
+            )
             save_state(st)
             return jsonify({"ok": True, "deferred": True, "reason": "next_run_not_started"})
         return jsonify({"ok": False, "error": "Double press detected."}), 400
@@ -4252,8 +4278,12 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
             if 0 < ts_val - int(pre_ts) <= START_DEVIATION_WINDOW_MS:
                 dev = st.setdefault("start_deviation", {}).setdefault(current_key, {})
                 dev.setdefault(pre_lane, int(pre_ts) - ts_val)
-        if st.get("deferred_presses"):
-            st["replay_pending_run"] = current_key
+        for item in sorted(st.get("deferred_presses") or [], key=lambda press: int(press["ts"])):
+            pre_lane = str(item.get("lane") or "")
+            pre_ts = int(item["ts"])
+            if pre_lane in lanes_in_run and 0 < ts_val - pre_ts <= START_DEVIATION_WINDOW_MS:
+                dev = st.setdefault("start_deviation", {}).setdefault(current_key, {})
+                dev.setdefault(pre_lane, pre_ts - ts_val)
         _remember_starter_event(st, payload, current_key, {"ok": True, "press": {
             **press, "run": current_run, "attempt": current_attempt,
             "run_key": current_key, "lane": STARTER_KEY,
@@ -4272,15 +4302,10 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
             if lane_key != STARTER_KEY and p
         )
     save_state(st)
-    if lane == STARTER_KEY:
+    if lane == STARTER_KEY and st.get("_demo_root") is None:
         vitals_history.add_start(redis_store, ts_val, current_key)
     if completed:
         _write_heats_xml(st)
-    if lane == STARTER_KEY and not replay:
-        _replay_deferred(st)
-        if st.get("replay_pending_run") == current_key:
-            st["replay_pending_run"] = None
-            save_state(st)
     return jsonify(
         {
             "ok": True,
@@ -4297,24 +4322,39 @@ def _handle_trigger(st: State, payload: dict[str, Any], replay: bool = False):
 
 @app.post("/api/triggers")
 def api_post_triggers():
-    st = load_state()
+    root = load_state()
     payload = request.get_json(force=True, silent=True) or {}
+    event_mode = payload.get("mode")
+    event_session = payload.get("mode_session_id")
+    current_mode = root.get("operating_mode", MODE_OFFICIAL)
+    current_session = str(root.get("mode_session_id") or "")
+
+    if current_mode == MODE_DEMO:
+        if event_mode not in (None, MODE_DEMO) or (
+            event_session is not None and event_session != current_session
+        ):
+            logger.info(
+                "Demo-Tastendruck isoliert: mac=%r event_mode=%r event_session=%r",
+                str(payload.get("mac") or "")[:32], event_mode, str(event_session or "")[:40],
+            )
+            return jsonify({"ok": True, "ignored": True, "reason": "stale_mode_event"})
+        st = _demo_state_view(root)
+    else:
+        if event_mode not in (None, MODE_OFFICIAL) or (
+            event_session is not None and event_session != current_session
+        ) or (
+            root.get("mode_protocol_enforced")
+            and (event_mode != MODE_OFFICIAL or event_session != current_session)
+        ):
+            logger.info(
+                "Veralteter Demo-Tastendruck isoliert: mac=%r event_mode=%r event_session=%r",
+                str(payload.get("mac") or "")[:32], event_mode, str(event_session or "")[:40],
+            )
+            return jsonify({"ok": True, "ignored": True, "reason": "stale_mode_event"})
+        st = root
+
     mac = payload.get("mac")
     trigger_id = payload.get("trigger_id")
-    replay_key = st.get("replay_pending_run")
-    if replay_key:
-        start = ((st.get("triggers_per_run") or {}).get(replay_key) or {}).get(STARTER_KEY)
-        if (
-            not start
-            or start.get("mac") != mac
-            or start.get("ts") != payload.get("ts")
-            or (start.get("trigger_id") and start.get("trigger_id") != trigger_id)
-        ):
-            logger.error(
-                "Nachverarbeitung von Lauf %s noch offen; neuer Druck muss erneut gesendet werden",
-                replay_key,
-            )
-            return jsonify({"ok": False, "error": "replay_incomplete"}), 503
     if isinstance(mac, str) and isinstance(trigger_id, str) and 0 < len(trigger_id) <= 64:
         ignored = ((st.get("ignored_trigger_receipts") or {}).get(mac) or {}).get(trigger_id)
         if ignored:
@@ -4323,7 +4363,7 @@ def api_post_triggers():
             return jsonify(ignored["response"])
         receipts = st.setdefault("starter_trigger_receipts", {})
         existing = receipts.get(mac)
-        if existing and existing.get("trigger_id") == trigger_id and not replay_key:
+        if existing and existing.get("trigger_id") == trigger_id:
             if "ts" in existing and payload.get("ts") != existing["ts"]:
                 return jsonify({"ok": False, "error": "trigger_id_conflict"}), 422
             if existing.get("response", {}).get("stopped"):
@@ -4346,8 +4386,6 @@ def api_post_triggers():
                         trigger_id,
                     )
                     return jsonify({"ok": False, "error": "trigger_id_conflict"}), 422
-                if replay_key and key == replay_key and lane == STARTER_KEY:
-                    break
                 parsed = _parse_attempt_key(key)
                 if parsed is None:
                     logger.error("Ungueltiger Lauf in gespeichertem Tastendruck: %r", key)
@@ -4506,14 +4544,30 @@ def api_get_display():
         return jsonify({"ok": False, "error": "since out of range"}), 400
 
     state_seq = _state_change_token()
-    st = load_state()
-    _maybe_advance_run(st)
+    root = load_state()
+    st = _active_state(root)
+    if not _maybe_advance_run(st):
+        response = jsonify({
+            "ok": False,
+            "error": "state_busy",
+            "message": "Der Wettkampfzustand ist gerade belegt. Bitte erneut versuchen.",
+        })
+        response.headers["Retry-After"] = "1"
+        return response, 503
     lane = _lane_for_mac(st, mac) if mac else None
     if mac and wait_ms and since == state_seq:
         _wait_for_state_change(since, wait_ms)
         state_seq = _state_change_token()
-        st = load_state()
-        _maybe_advance_run(st)
+        root = load_state()
+        st = _active_state(root)
+        if not _maybe_advance_run(st):
+            response = jsonify({
+                "ok": False,
+                "error": "state_busy",
+                "message": "Der Wettkampfzustand ist gerade belegt. Bitte erneut versuchen.",
+            })
+            response.headers["Retry-After"] = "1"
+            return response, 503
         lane = _lane_for_mac(st, mac) if mac else None
     run = int(st.get("current_run") or 0)
     attempt = int(st.get("current_attempt") or 1)
@@ -4550,6 +4604,12 @@ def api_get_display():
         "last_run": None,
         "last_attempt": None,
         "start_locked_until_ms": int(st.get("start_locked_until_ms", 0) or 0),
+        "operating_mode": root.get("operating_mode", MODE_OFFICIAL),
+        "mode_session_id": root.get("mode_session_id", ""),
+        "release_notice_id": root.get("release_notice_id") or "",
+        "demo_round": int(st.get("demo_round") or 1) if root.get("operating_mode") == MODE_DEMO else 0,
+        "assignable_max_lane": INFO_LANES_MAX,
+        "allow_info": os.environ.get("ROLLE") != "bad",
     }
     out.update(_ota_offer_for(st, mac))
     out.update(_wifi_offer_for(st, mac))
@@ -4757,8 +4817,16 @@ def api_get_display():
 @app.get("/api/run-status")
 def api_get_run_status():
     """Aktueller Lauf sowie je Lauf Starter-Zeitstempel und gemessene Zeiten (ms) je Bahn."""
-    st = load_state()
-    _maybe_advance_run(st)
+    root = load_state()
+    st = _active_state(root)
+    if not _maybe_advance_run(st):
+        response = jsonify({
+            "ok": False,
+            "error": "state_busy",
+            "message": "Der Wettkampfzustand ist gerade belegt. Bitte erneut versuchen.",
+        })
+        response.headers["Retry-After"] = "1"
+        return response, 503
     runs: dict[str, Any] = {}
     current_run = int(st.get("current_run") or 0)
     current_attempt = int(st.get("current_attempt") or 1)
@@ -4797,7 +4865,14 @@ def api_get_run_status():
             "current_run": current_run,
             "current_attempt": current_attempt,
             "current_key": current_key,
-            "current_label": current_key,
+            "current_label": (
+                f"Demo {int(st.get('demo_round') or 1)}"
+                if root.get("operating_mode") == MODE_DEMO else current_key
+            ),
+            "operating_mode": root.get("operating_mode", MODE_OFFICIAL),
+            "mode_session_id": root.get("mode_session_id"),
+            "release_notice_id": root.get("release_notice_id"),
+            "mode_tasters": _mode_taster_status(root, now_ms()),
             "start_lockout_remaining_s": lockout_remaining,
             "server_now": now_ms(),
             "next_run_in_s": next_in,
@@ -4827,16 +4902,6 @@ def api_get_run_status():
                 for item_id, receipt in (st.get("finish_resolution_receipts") or {}).items()
                 if receipt.get("action") == "park"
             ],
-            "deferred_buffer_full": len(st.get("deferred_presses") or []) >= DEFERRED_MAX_COUNT
-            or len(st.get("unresolved_finish_presses") or []) >= DEFERRED_MAX_COUNT
-            or len(st.get("unresolved_lane_presses") or []) >= DEFERRED_MAX_COUNT,
-            "replay_pending_run": st.get("replay_pending_run"),
-            "deferred_count": len(st.get("deferred_presses") or []),
-            "deferred_revision": _deferred_revision(st.get("deferred_presses") or []),
-            "deferred_presses": [
-                {"item": press, "start_context": _review_start_context(st, int(press["ts"]))}
-                for press in st.get("deferred_presses") or []
-            ],
             "rejected_tasters": [
                 {
                     "letter": t.get("letter"),
@@ -4858,11 +4923,8 @@ def api_get_run_status():
 @app.post("/api/current-run")
 def api_post_current_run():
     """Bereitet einen neuen Versuch vor, ohne bereits gemessene Zeiten zu verÃ¤ndern."""
-    st = load_state()
-    if st.get("replay_pending_run"):
-        return jsonify(
-            {"ok": False, "error": "Nachverarbeitung vorgemerkter Druecke ist noch offen."}
-        ), 409
+    root = load_state()
+    st = _active_state(root)
     payload = request.get_json(force=True, silent=True) or {}
     try:
         run = int(payload.get("run"))
@@ -4880,6 +4942,7 @@ def api_post_current_run():
             "current_attempt": attempt,
             "current_key": _attempt_key(run, attempt),
             "start_locked_until_ms": st["start_locked_until_ms"],
+            "operating_mode": root.get("operating_mode", MODE_OFFICIAL),
         }
     )
 
@@ -4887,8 +4950,25 @@ def api_post_current_run():
 @app.post("/api/abort-run")
 def api_post_abort_run():
     """Bricht den laufenden Versuch ab und bereitet eine neue Version desselben Laufs vor."""
-    st = load_state()
+    root = load_state()
     payload = request.get_json(force=True, silent=True) or {}
+    event_mode = payload.get("mode")
+    event_session = payload.get("mode_session_id")
+    if root.get("operating_mode") == MODE_DEMO:
+        if event_mode not in (None, MODE_DEMO) or (
+            event_session is not None and event_session != root.get("mode_session_id")
+        ):
+            return jsonify({"ok": True, "ignored": True, "reason": "stale_mode_event"})
+        st = _demo_state_view(root)
+    else:
+        if event_mode not in (None, MODE_OFFICIAL) or (
+            event_session is not None and event_session != root.get("mode_session_id")
+        ) or (
+            root.get("mode_protocol_enforced")
+            and (event_mode != MODE_OFFICIAL or event_session != root.get("mode_session_id"))
+        ):
+            return jsonify({"ok": True, "ignored": True, "reason": "stale_mode_event"})
+        st = root
     mac = str(payload.get("mac") or "").strip()
     request_id = str(payload.get("request_id") or "").strip()
     if not mac or not request_id:
@@ -4940,8 +5020,25 @@ def api_post_abort_run():
 @app.post("/api/abort-press")
 def api_post_abort_press():
     """Bricht nur den Versuch ab, zu dem der zugehoerige Starterdruck verarbeitet wurde."""
-    st = load_state()
+    root = load_state()
     payload = request.get_json(force=True, silent=True) or {}
+    event_mode = payload.get("mode")
+    event_session = payload.get("mode_session_id")
+    if root.get("operating_mode") == MODE_DEMO:
+        if event_mode not in (None, MODE_DEMO) or (
+            event_session is not None and event_session != root.get("mode_session_id")
+        ):
+            return jsonify({"ok": True, "ignored": True, "reason": "stale_mode_event"})
+        st = _demo_state_view(root)
+    else:
+        if event_mode not in (None, MODE_OFFICIAL) or (
+            event_session is not None and event_session != root.get("mode_session_id")
+        ) or (
+            root.get("mode_protocol_enforced")
+            and (event_mode != MODE_OFFICIAL or event_session != root.get("mode_session_id"))
+        ):
+            return jsonify({"ok": True, "ignored": True, "reason": "stale_mode_event"})
+        st = root
     mac = payload.get("mac")
     trigger_id = payload.get("trigger_id")
     if not isinstance(mac, str) or not isinstance(trigger_id, str) or not 0 < len(trigger_id) <= 64:
@@ -4977,7 +5074,7 @@ def api_post_abort_press():
 @app.post("/api/test/reset-run")
 def api_test_reset_run():
     """Nur zum Testen: Messung des aktuellen Laufs verwerfen."""
-    st = load_state()
+    st = _active_state(load_state())
     run = int(st.get("current_run") or 0)
     attempt = int(st.get("current_attempt") or 1)
     run_key = _attempt_key(run, attempt)
@@ -5044,6 +5141,8 @@ def _heats_for_xml(st: State) -> list[tuple[int, int, dict[int, int]]]:
 
 def _write_heats_xml(st: State) -> str:
     """Erzeugt das Ergebnis-XML und sichert es zusaetzlich als Datei."""
+    if st.get("_demo_root") is not None:
+        return create_xml_heats([])
     with _measure_lock_part("ergebnis_xml"):
         xml = create_xml_heats(_heats_for_xml(st))
         try:

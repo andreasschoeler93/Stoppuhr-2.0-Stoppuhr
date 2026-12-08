@@ -6,6 +6,18 @@ from unittest.mock import patch
 import app as stopwatch
 
 
+class BusyLock:
+    def __init__(self):
+        self.timeout = None
+
+    def acquire(self, timeout):
+        self.timeout = timeout
+        return False
+
+    def release(self):
+        raise AssertionError("A lock that was not acquired must not be released")
+
+
 class DisplayLongPollTests(unittest.TestCase):
     def setUp(self):
         self.state = stopwatch._default_state()
@@ -81,6 +93,22 @@ class DisplayLongPollTests(unittest.TestCase):
         self.assertNotEqual(response.json["state_seq"], since)
         wait.assert_not_called()
 
+    def test_display_response_contains_required_role_protocol_fields(self):
+        response = self.client.get("/api/display", query_string={"mac": "STARTER"})
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.get_json()
+        for key in (
+            "role", "state", "state_seq", "operating_mode", "mode_session_id",
+            "lane", "run", "attempt", "demo_round", "assignable_max_lane",
+            "allow_info", "elapsed_ms", "time_ms", "last_ms", "last_run",
+            "last_attempt", "name", "discipline", "last_name", "max_lane",
+            "combo", "shutdown", "lanes",
+        ):
+            self.assertIn(key, payload)
+        self.assertEqual(payload["role"], "starter")
+        self.assertTrue(payload["state_seq"])
+
     def test_wait_duration_is_bounded(self):
         for wait_ms in ("-1", "1501", "invalid"):
             with self.subTest(wait_ms=wait_ms):
@@ -89,6 +117,19 @@ class DisplayLongPollTests(unittest.TestCase):
                     query_string={"mac": "STARTER", "wait_ms": wait_ms},
                 )
                 self.assertEqual(response.status_code, 400)
+
+    def test_display_rejects_busy_run_advance_without_blocking(self):
+        self.state["run_finished_ts"] = 0
+        lock = BusyLock()
+
+        with patch.object(stopwatch, "_STATE_LOCK", lock), \
+             patch.object(stopwatch, "_auto_next_delay_ms", return_value=0):
+            response = self.client.get("/api/display", query_string={"mac": "STARTER"})
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.headers["Retry-After"], "1")
+        self.assertEqual(response.json["error"], "state_busy")
+        self.assertEqual(lock.timeout, stopwatch._STATE_LOCK_TIMEOUT_S)
 
     def test_saving_state_advances_sequence(self):
         since = stopwatch._state_change_token()

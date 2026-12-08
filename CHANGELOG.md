@@ -5,6 +5,9 @@ Jede Version ist als Git-Tag `vX.Y.Z` markiert und kann in der Weboberfläche un
 
 | Version | Datum | Änderung |
 |---|---|---|
+| v0.47.1 | 2026-12-07 | Taster-Displayabfragen und Laufstatus liefern bei belegter Zustandssperre nach begrenzter Wartezeit `503 state_busy`, statt beim automatischen Laufwechsel unbeschränkt zu blockieren. |
+| v0.47.0 | 2026-12-07 | Demo vor dem Wettkampf mit getrennten Zeit- und Ergebnisdaten; Wettkampffreigabe mit Gerätebestätigungen. Taster v0.25.0: manuelle Funktionswahl, WLAN-Dreifachklick und Sitzungskennzeichnung für offline gepufferte Drücke. |
+| v0.46.5 | 2026-12-07 | Verspätete und vorzeitig zugestellte Tastendrücke passiv, unbewertet archivieren; keine Push-Anzeige oder Blockierung von Drücken, Laufwechsel und Wettkampfende. Alte Replay-Sperrmarker werden ignoriert. |
 | v0.46.4 | 2026-12-04 | Taster-Auswahllisten auf Touchgeräten auch bei fehlerhafter Hover-Erkennung anzeigen und bestehende Zuordnungen mit der bisherigen Wechselvormerkung ändern. |
 | v0.46.3 | 2026-12-04 | Tastendrücke ohne Begründung unbewertet dokumentieren und während des Wettkampfs erneut öffnen; frühere Dokumentationen bleiben erhalten. Auf Touchgeräten freie Taster per Auswahl zu leeren Rollen oder Bahnen zuordnen. |
 | v0.46.2 | 2026-12-02 | Vitaldaten: Akku-Referenzzähler über den Aktionen anordnen, damit die Taster-Spalten schmaler bleiben. |

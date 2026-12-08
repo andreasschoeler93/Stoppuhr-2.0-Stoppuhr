@@ -134,14 +134,23 @@ class CompetitionEndTests(unittest.TestCase):
         self.assertEqual(response.status_code, 500)
         self.assertEqual(self.state, before)
 
-    def test_incomplete_replay_still_blocks_end(self):
+    def test_legacy_replay_marker_does_not_block_end_and_deferred_press_is_archived(self):
         self.state["replay_pending_run"] = "5"
-        before = copy.deepcopy(self.state)
-        with patch.object(stopwatch, "_archive_competition") as archive:
-            response = self.client.post("/api/competition/end", json={"name": "Test", "shutdown_tasters": False})
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(self.state, before)
-        archive.assert_not_called()
+        self.state["deferred_presses"] = [{"mac": "A", "ts": 100}]
+        captured = []
+        with patch.object(
+            stopwatch, "_archive_competition",
+            side_effect=lambda state, name: captured.append(copy.deepcopy(state)) or "archive",
+        ):
+            with patch.object(stopwatch, "_write_heats_xml"):
+                response = self.client.post(
+                    "/api/competition/end",
+                    json={"name": "Test", "shutdown_tasters": False},
+                )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(captured[0]["deferred_presses"], [{"mac": "A", "ts": 100}])
+        self.assertEqual(self.state["deferred_presses"], [])
+        self.assertIsNone(self.state["replay_pending_run"])
 
     def test_resolved_cases_auto_archive_without_name(self):
         self.state["reviewed_lane_presses"] = [{"id": "r", "note": "Geprüft"}]

@@ -93,15 +93,6 @@
   </ul>
 
   <div id="rejectedTasterAlert" class="alert alert-danger d-none" role="alert"></div>
-  <div id="deferredBufferAlert" class="alert alert-danger d-none" role="alert">
-    Achtung: Der Vormerkpuffer des Pi ist voll. Weitere vorzumerkende Drücke werden nicht angenommen.
-    Wettkampf unterbrechen und offene Drücke prüfen.
-  </div>
-  <div id="replayPendingAlert" class="alert alert-danger d-none" role="alert">
-    Achtung: Die Nachverarbeitung vorgemerkter Drücke ist nicht abgeschlossen.
-    Wettkampf unterbrechen und Tasterverbindung prüfen.
-    <button id="resumeReplay" class="btn btn-danger btn-sm ms-2" type="button">Nachverarbeitung fortsetzen</button>
-  </div>
   <div class="tab-content">
     <div class="tab-pane fade" id="pressReview" role="tabpanel" aria-labelledby="press-review-tab">
       <h2 class="h6">Tastendrücke prüfen</h2>
@@ -109,7 +100,6 @@
       <p class="small text-muted">Drücke bei Bedarf vor dem Wettkampfende prüfen und zuordnen. Offene Drücke werden unbewertet archiviert; eine nachträgliche Zuordnung im Archiv ist nicht möglich.</p>
       <div id="unresolvedFinishAlerts" class="alert alert-danger d-none"></div>
       <div id="unresolvedLaneAlerts" class="alert alert-danger d-none"></div>
-      <div id="deferredPressNotice" class="alert alert-warning d-none"></div>
       <details id="parkedPressSection" class="d-none">
         <summary id="parkedPressSummary"></summary>
         <p class="small text-muted">Diese Drücke sind nicht gewertet. Bis zum Wettkampfende können sie erneut geprüft werden.</p>
@@ -123,6 +113,19 @@
 
       <div class="alert alert-warning py-2 small" id="clockSyncNotice" role="status" aria-live="polite">
         Zeitabgleich wird geprüft …
+      </div>
+
+      <div class="card border-warning mb-3" id="operatingModeCard">
+        <div class="card-body d-flex flex-wrap align-items-start justify-content-between gap-3">
+          <div class="flex-grow-1">
+            <h2 class="h6 mb-1" id="operatingModeTitle">Betriebszustand wird geladen …</h2>
+            <p class="small mb-2" id="operatingModeDescription" role="status" aria-live="polite"></p>
+            <div class="small" id="modeTasterStatus"></div>
+          </div>
+          <button class="btn btn-danger" id="btnReleaseCompetition" type="button">
+            Wettkampf freigeben
+          </button>
+        </div>
       </div>
 
       <!-- Lauf -->
@@ -354,7 +357,7 @@
         </div>
       </div>
 
-      <div class="card border-danger mb-3">
+      <div class="card border-danger mb-3" id="endCompetitionCard">
         <div class="card-body">
           <h2 class="h6 text-danger mb-2">Wettkampf beenden</h2>
           <p class="mb-2">Löscht Startkarten, Laufzeiten und Ergebnisse. Mit der zweiten Schaltfläche bleiben Taster, Buchstaben und Zuordnungen erhalten.</p>

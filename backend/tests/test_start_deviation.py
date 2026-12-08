@@ -116,7 +116,7 @@ class StartDeviationTests(unittest.TestCase):
         self.assertFalse(self.state.get("unresolved_lane_presses"))
         self.assertIsNone(self.state["triggers_per_run"]["5"].get("1"))
         self.assertEqual(
-            self.client.post("/api/triggers", json=event).json["reason"], "start_deviation"
+            self.client.post("/api/triggers", json=event).json["reason"], "already_deferred"
         )
 
     def test_prestart_at_window_boundary_after_start_is_deviation(self):
@@ -131,10 +131,11 @@ class StartDeviationTests(unittest.TestCase):
 
     def test_late_old_event_is_not_recorded_as_start_deviation(self):
         self.state["triggers_per_run"] = {"4": {"starter": {"ts": 1_000, "mac": "AA"}}}
-        self.press("L1", 5_000)
+        response = self.press("L1", 5_000)
         self.press("AA", 10_000)
         self.assertEqual(self.deviation(), {})
-        self.assertEqual(self.state["unresolved_lane_presses"][0]["reason"], "before_current_start")
+        self.assertTrue(response.json["deferred"])
+        self.assertEqual(self.state["deferred_presses"][0]["reason"], "run_not_started")
 
     def test_empty_lane_before_start_is_deferred_then_ignored_idempotently(self):
         self.state["startcards_per_run"]["5"] = [{"Bahn": "2"}]
@@ -144,9 +145,9 @@ class StartDeviationTests(unittest.TestCase):
         self.assertTrue(first.json["deferred"])
         self.press("AA", 10_000)
         retry = self.client.post("/api/triggers", json=event)
-        self.assertEqual(retry.json["reason"], "empty_lane")
+        self.assertEqual(retry.json["reason"], "already_deferred")
         self.assertFalse(self.state.get("unresolved_lane_presses"))
-        self.assertFalse(self.state.get("deferred_presses"))
+        self.assertEqual(len(self.state["deferred_presses"]), 1)
         self.assertEqual(self.deviation(), {})
         self.assertIsNone(self.state["triggers_per_run"]["5"].get("1"))
         conflict = self.client.post("/api/triggers", json={**event, "ts": 9_901})
@@ -161,27 +162,32 @@ class StartDeviationTests(unittest.TestCase):
         self.assertIsNone(self.state["triggers_per_run"]["5"].get("1"))
         self.assertEqual(self.deviation(), {})
 
-    def test_empty_lane_old_event_for_previous_occupied_lane_needs_review(self):
+    def test_empty_lane_old_event_for_previous_occupied_lane_is_passive(self):
         self.state["startcards_per_run"]["4"] = [{"Bahn": "1"}]
         self.state["startcards_per_run"]["5"] = [{"Bahn": "2"}]
         self.state["triggers_per_run"] = {"4": {"starter": {"ts": 1_000, "mac": "AA"}}}
         self.press("AA", 10_000)
         response = self.press("L1", 5_000)
-        self.assertEqual(response.json["reason"], "manual_lane_review")
-        self.assertEqual(self.state["unresolved_lane_presses"][0]["reason"], "before_current_start")
+        self.assertEqual(response.json["reason"], "before_current_start")
+        self.assertTrue(response.json["deferred"])
+        self.assertEqual(self.state["deferred_presses"][0]["reason"], "before_current_start")
+        self.assertFalse(self.state.get("unresolved_lane_presses"))
 
-    def test_empty_lane_old_event_deferred_before_start_still_needs_review(self):
+    def test_empty_lane_old_event_deferred_before_start_stays_passive(self):
         self.state["startcards_per_run"]["4"] = [{"Bahn": "1"}]
         self.state["startcards_per_run"]["5"] = [{"Bahn": "2"}]
         self.state["triggers_per_run"] = {"4": {"starter": {"ts": 1_000, "mac": "AA"}}}
         self.assertTrue(self.press("L1", 5_000).json["deferred"])
         self.press("AA", 10_000)
-        self.assertEqual(self.state["unresolved_lane_presses"][0]["reason"], "before_current_start")
+        self.assertFalse(self.state.get("unresolved_lane_presses"))
+        self.assertEqual(self.state["deferred_presses"][0]["ts"], 5_000)
 
     def test_no_startcards_does_not_assume_empty_lane(self):
         self.state["startcards_per_run"]["5"] = []
         self.press("AA", 10_000)
-        self.assertEqual(self.press("L1", 10_100).json["reason"], "manual_lane_review")
+        response = self.press("L1", 10_100)
+        self.assertTrue(response.json["deferred"])
+        self.assertEqual(response.json["reason"], "lane_not_in_run")
 
     def test_lane_of_next_run_is_deferred_if_absent_from_completed_run(self):
         self.state["startcards_per_run"] = {"5": [{"Bahn": "2"}], "6": [{"Bahn": "1"}]}
@@ -197,8 +203,8 @@ class StartDeviationTests(unittest.TestCase):
         self.assertFalse(self.state.get("unresolved_lane_presses"))
         with patch.object(stopwatch, "_stop_lockout_ms", return_value=500):
             self.press("AA", 9_000)
-        self.assertEqual(self.state["triggers_per_run"]["6"]["1"]["ts"], 9_900)
-        self.assertFalse(self.state.get("deferred_presses"))
+        self.assertIsNone((self.state["triggers_per_run"].get("6") or {}).get("1"))
+        self.assertEqual(self.state["deferred_presses"][0]["ts"], 9_900)
 
     def test_empty_lane_deferred_after_run_is_ignored_if_next_run_also_empty(self):
         self.state["startcards_per_run"] = {"5": [{"Bahn": "2"}], "6": [{"Bahn": "2"}]}
@@ -211,8 +217,8 @@ class StartDeviationTests(unittest.TestCase):
             self.assertTrue(self.press("L1", 9_900).json["deferred"])
             self.press("AA", 10_000)
         self.assertFalse(self.state.get("unresolved_lane_presses"))
-        self.assertFalse(self.state.get("deferred_presses"))
-        self.assertIsNone(self.state["triggers_per_run"]["6"].get("1"))
+        self.assertEqual(self.state["deferred_presses"][0]["ts"], 9_900)
+        self.assertIsNone((self.state["triggers_per_run"].get("6") or {}).get("1"))
 
     def test_six_simultaneous_starts_and_an_older_deferred_event(self):
         self.state["startcards_per_run"]["5"] = [{"Bahn": str(n)} for n in range(1, 7)]
@@ -226,8 +232,8 @@ class StartDeviationTests(unittest.TestCase):
             self.press(f"L{n}", 10_000 - n * 10)
         self.press("AA", 10_000)
         self.assertEqual(self.deviation(), {str(n): -n * 10 for n in range(1, 7)})
-        self.assertEqual(len(self.state["unresolved_lane_presses"]), 1)
-        self.assertEqual(self.state["unresolved_lane_presses"][0]["ts"], 6_000)
+        self.assertFalse(self.state.get("unresolved_lane_presses"))
+        self.assertEqual(len(self.state["deferred_presses"]), 7)
         self.assertIsNone(self.state.get("run_finished_ts"))
 
     def test_run_status_reports_unresolved_and_previously_rejected_tasters(self):
