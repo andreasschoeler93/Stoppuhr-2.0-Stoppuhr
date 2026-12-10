@@ -3,6 +3,14 @@
 Jede Version ist als Git-Tag `vX.Y.Z` markiert und kann in der Weboberfläche unter
 **Einstellungen → Pi-Software** ausgewählt werden (ab `v0.5.1`). Gelistet sind nur Versionen mit eigenem Tag.
 
+## Taster-Betätigung und Bestätigung
+
+| Version | Datum | Änderung |
+|---|---|---|
+| v0.47.5 | 2026-12-10 | Tasterbetätigungen: Bestätigung mit verbessertem Visual (Gradient-Hintergrund, dunkler Rahmen und Schatten) statt grauem Rahmen für bessere Sichtbarkeit und Benutzerführung. |
+
+## Allgemeine Versionshistorie
+
 | Version | Datum | Änderung |
 |---|---|---|
 | v0.47.4 | 2026-12-08 | Ladekoffer-Status und Alarmberechnung außerhalb der Wettkampfsperre verarbeiten, damit langsame Diagnosevorgänge Tastendrücke und Laufwechsel nicht blockieren. |
